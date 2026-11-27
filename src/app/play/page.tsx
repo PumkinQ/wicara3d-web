@@ -8,24 +8,25 @@ import { VADEngine } from "@/lib/audio/vadEngine.js";
 import { SyllableClassifier } from "@/lib/ai/syllableClassifier.js";
 import { useMicrophoneCapture } from "@/hooks/useMicrophoneCapture";
 import { useGameState } from "@/hooks/useGameState";
-import { PlayHUD } from "@/components/ui/PlayHUD";
+import { GameplayHUD, type VadMeterSnapshot } from "@/components/ui/GameplayHUD";
 import { PhonemePromptModal } from "@/components/ui/PhonemePromptModal";
 import { MouthGuideModal } from "@/components/ui/MouthGuideModal";
 import type { CharacterAnimation } from "@/components/3d/Character";
 import {
   CALIBRATION_STORAGE_KEY,
-  type CalibrationSessionData,
+  type CalibrationData,
   type SyllablePredictionResult,
 } from "@/types/game";
 import {
-  getSeasonFromScore,
+  POINTS_PER_OBSTACLE,
   getIntensityLevel,
+  getSeasonFromScore,
   type TargetSyllable,
 } from "@/types/gameplay";
 import { BarChart3, Clock, Lock, Mic, MicOff } from "lucide-react";
 
-const GameCanvas = dynamic(
-  () => import("@/components/3d/GameCanvas").then((mod) => mod.GameCanvas),
+const InfinityRunCanvas = dynamic(
+  () => import("@/components/3d/InfinityRunCanvas").then((mod) => mod.InfinityRunCanvas),
   {
     ssr: false,
     loading: () => (
@@ -42,7 +43,12 @@ const GameCanvas = dynamic(
 );
 
 const PRE_ROLL_MAX_SAMPLES = 2400; // ~150ms di 16kHz agar konsonan awal tidak terpotong
-const GRACE_PERIOD_MS = 600; // Jeda 600ms setelah berhenti agar sisa napas lari tidak dianggap gagal
+const GRACE_PERIOD_MS = 600; // Jeda 600ms setelah berhenti agar sisa napas lari tidak langsung dinilai
+
+interface QueuedAudioFrame {
+  samples: Float32Array;
+  nowMs: number;
+}
 
 export default function PlayPage() {
   const router = useRouter();
@@ -60,7 +66,7 @@ export default function PlayPage() {
   } = useGameState();
 
   // Kalibrasi & Inisialisasi AI/Mikrofon
-  const [calibration, setCalibration] = useState<CalibrationSessionData | null>(null);
+  const [calibration, setCalibration] = useState<CalibrationData | null>(null);
   const [calibrationChecked, setCalibrationChecked] = useState(false);
   const [aiReady, setAiReady] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -68,8 +74,6 @@ export default function PlayPage() {
   // State Gameplay
   const [score, setScore] = useState(0);
   const [isVadRunning, setIsVadRunning] = useState(false);
-  const [liveRms, setLiveRms] = useState(0);
-  const [currentBreathSec, setCurrentBreathSec] = useState(0);
 
   // State Tantangan Rintangan & Panduan Mulut
   const [isPromptOpen, setIsPromptOpen] = useState(false);
@@ -83,9 +87,17 @@ export default function PlayPage() {
   // Animasi override karakter (Cheer / Hurt)
   const [animOverride, setAnimOverride] = useState<CharacterAnimation | null>(null);
 
-  // Refs untuk engine & audio loop agar selalu sinkron tanpa restart mic
+  // Refs berkecepatan tinggi untuk RAF loop, kontrol 3D, dan meter HUD tanpa re-render
   const vadRef = useRef<VADEngine | null>(null);
   const classifierRef = useRef<SyllableClassifier | null>(null);
+  const audioQueueRef = useRef<QueuedAudioFrame[]>([]);
+  const isVoiceActiveRef = useRef(false);
+  const meterDataRef = useRef<VadMeterSnapshot>({
+    rms: 0,
+    breathSec: 0,
+    isRunning: false,
+  });
+
   const hasResetSessionRef = useRef(false);
   const sessionFinalizedRef = useRef(false);
   const playStartMsRef = useRef<number | null>(null);
@@ -108,9 +120,10 @@ export default function PlayPage() {
   const uttStartMsRef = useRef(0);
   const uttLastVoiceMsRef = useRef(0);
 
-  // State ref mirror untuk diakses oleh callback audio 60fps
+  // State mirror untuk diakses oleh requestAnimationFrame 60fps
   const stateRef = useRef({
     aiReady: false,
+    micReady: false,
     isPromptOpen: false,
     isGracePeriod: false,
     isMouthGuideOpen: false,
@@ -121,31 +134,7 @@ export default function PlayPage() {
     failCount: 0,
   });
 
-  useEffect(() => {
-    stateRef.current = {
-      aiReady,
-      isPromptOpen,
-      isGracePeriod,
-      isMouthGuideOpen,
-      animOverride,
-      lives,
-      score,
-      activeSyllable,
-      failCount,
-    };
-  }, [
-    aiReady,
-    isPromptOpen,
-    isGracePeriod,
-    isMouthGuideOpen,
-    animOverride,
-    lives,
-    score,
-    activeSyllable,
-    failCount,
-  ]);
-
-  // 1. Baca parameter kalibrasi dari sessionStorage saat mount (async agar tidak sync setState di effect)
+  // 1. Baca parameter kalibrasi dari sessionStorage saat mount
   useEffect(() => {
     let alive = true;
     void Promise.resolve().then(() => {
@@ -153,7 +142,7 @@ export default function PlayPage() {
       try {
         const raw = sessionStorage.getItem(CALIBRATION_STORAGE_KEY);
         if (raw) {
-          const parsed = JSON.parse(raw) as CalibrationSessionData;
+          const parsed = JSON.parse(raw) as CalibrationData;
           if (
             typeof parsed.noiseFloor === "number" &&
             typeof parsed.threshold === "number"
@@ -172,7 +161,7 @@ export default function PlayPage() {
     };
   }, []);
 
-  // 2. Reset statistik sesi baru saat /play siap & punya nyawa
+  // 2. Reset statistik sesi baru (current_session_statistics) saat /play siap & punya nyawa
   useEffect(() => {
     if (!storageReady || !calibration || !canPlay || hasResetSessionRef.current) return;
     hasResetSessionRef.current = true;
@@ -181,17 +170,19 @@ export default function PlayPage() {
     startNewSession();
   }, [storageReady, calibration, canPlay, startNewSession]);
 
-  // Helper: Akhiri & catat segmen napas bila sedang berlangsung
+  // Helper: Akhiri & catat segmen durasi napas stabil ke breath_segments_seconds
   const flushActiveBreath = useCallback(
     (nowMs = performance.now()) => {
       if (breathStartMsRef.current !== null) {
         const durationSec = (nowMs - breathStartMsRef.current) / 1000;
         breathStartMsRef.current = null;
-        setCurrentBreathSec(0);
         if (durationSec >= 0.25) {
           recordBreath(durationSec);
         }
       }
+      isVoiceActiveRef.current = false;
+      meterDataRef.current.breathSec = 0;
+      meterDataRef.current.isRunning = false;
       setIsVadRunning(false);
     },
     [recordBreath],
@@ -206,10 +197,10 @@ export default function PlayPage() {
     uttTotalSamplesRef.current = 0;
   }, []);
 
-  // Aksi Jawaban Benar (dari AI maupun Debug Simulator)
+  // Aksi Jawaban Benar -> Rintangan dilewati, skor +50, lanjut berlari
   const handleCorrectAnswer = useCallback(() => {
     const target = stateRef.current.activeSyllable.toLowerCase();
-    const nextScore = stateRef.current.score + 50;
+    const nextScore = stateRef.current.score + POINTS_PER_OBSTACLE;
 
     setIsPromptOpen(false);
     setIsMouthGuideOpen(false);
@@ -231,7 +222,7 @@ export default function PlayPage() {
     }, 1500);
   }, [recordObstacleCleared, recordPhoneme, resetUtteranceBuffer]);
 
-  // Aksi Jawaban Salah (dari AI maupun Debug Simulator)
+  // Aksi Jawaban Salah -> Gagal 1: MouthGuideModal (nyawa tetap); Gagal 2: -1 nyawa + cooldown
   const handleIncorrectAnswer = useCallback(() => {
     const curFailCount = stateRef.current.failCount;
     const target = stateRef.current.activeSyllable.toLowerCase();
@@ -240,14 +231,14 @@ export default function PlayPage() {
     recordPhoneme(target, false);
 
     if (curFailCount === 0) {
-      // Kegagalan Pertama: JANGAN kurangi nyawa, buka modal panduan mulut
+      // Kegagalan Pertama: tampilkan MouthGuideModal, nyawa belum berkurang
       setFailCount(1);
       setIsPromptOpen(false);
       setIsGracePeriod(false);
       setAiStatusText(null);
       setIsMouthGuideOpen(true);
     } else {
-      // Kegagalan Kedua pada rintangan sama: kurangi 1 nyawa, Hurt, & lewati rintangan
+      // Kegagalan Kedua setelah panduan: kurangi 1 nyawa & mulai cooldown jika sebelumnya penuh
       const remainingAfterLoss = Math.max(0, stateRef.current.lives - 1);
       loseLife();
 
@@ -279,42 +270,94 @@ export default function PlayPage() {
           endReason: "game_over",
         });
 
-        // Arahkan otomatis ke /statistics setelah animasi Hurt singkat selesai
         if (gameOverRedirectRef.current) clearTimeout(gameOverRedirectRef.current);
         gameOverRedirectRef.current = setTimeout(() => {
           router.push("/statistics");
         }, 1600);
       }
     }
-  }, [finalizeSession, flushActiveBreath, loseLife, recordPhoneme, router, resetUtteranceBuffer]);
+  }, [finalizeSession, flushActiveBreath, loseLife, recordPhoneme, resetUtteranceBuffer, router]);
 
-  // Ref stable callbacks untuk audio handler
+  // Antrikan frame 16kHz dari AudioWorklet untuk diproses di loop requestAnimationFrame
+  const handleAudioFrame = useCallback((samples16k: Float32Array, nowMs: number) => {
+    const queue = audioQueueRef.current;
+    queue.push({ samples: samples16k, nowMs });
+    if (queue.length > 24) {
+      queue.shift();
+    }
+  }, []);
+
+  const {
+    status: micStatus,
+    errorMessage: micError,
+    startMic,
+    stopMic,
+  } = useMicrophoneCapture({
+    onAudioFrame: handleAudioFrame,
+  });
+
+  useEffect(() => {
+    stopMicRef.current = stopMic;
+  }, [stopMic]);
+
+  useEffect(() => {
+    stateRef.current = {
+      aiReady,
+      micReady: micStatus === "ready",
+      isPromptOpen,
+      isGracePeriod,
+      isMouthGuideOpen,
+      animOverride,
+      lives,
+      score,
+      activeSyllable,
+      failCount,
+    };
+  }, [
+    aiReady,
+    micStatus,
+    isPromptOpen,
+    isGracePeriod,
+    isMouthGuideOpen,
+    animOverride,
+    lives,
+    score,
+    activeSyllable,
+    failCount,
+  ]);
+
   const handleCorrectRef = useRef(handleCorrectAnswer);
   const handleIncorrectRef = useRef(handleIncorrectAnswer);
+  const flushBreathRef = useRef(flushActiveBreath);
   useEffect(() => {
     handleCorrectRef.current = handleCorrectAnswer;
     handleIncorrectRef.current = handleIncorrectAnswer;
-  }, [handleCorrectAnswer, handleIncorrectAnswer]);
+    flushBreathRef.current = flushActiveBreath;
+  }, [handleCorrectAnswer, handleIncorrectAnswer, flushActiveBreath]);
 
-  // 3. Pemrosesan Frame Audio 16kHz Real-time (VAD + SyllableClassifier)
-  const handleAudioFrame = useCallback(
-    (samples16k: Float32Array, nowMs: number) => {
+  // 3. Loop requestAnimationFrame: proses VAD saat berlari & SyllableClassifier saat rintangan
+  useEffect(() => {
+    if (!aiReady || micStatus !== "ready") return;
+
+    let rafId = 0;
+
+    const processAudioChunk = (samples16k: Float32Array, nowMs: number) => {
       const vad = vadRef.current;
       const s = stateRef.current;
-      if (!vad || !s.aiReady || s.lives <= 0) return;
+      if (!vad || !s.aiReady || !s.micReady || s.lives <= 0) return;
 
-      // A. Mode Tantangan Rintangan (Syllable Classifier)
+      // A. Mode Tantangan Rintangan (SyllableClassifier hanya saat prompt aktif)
       if (s.isPromptOpen && !s.isMouthGuideOpen) {
         const { rms, zcr } = VADEngine.analyzeFrame(samples16k);
-        setLiveRms(rms);
+        meterDataRef.current.rms = rms;
+        meterDataRef.current.isRunning = false;
+        isVoiceActiveRef.current = false;
 
-        // Selama grace period 600ms, jangan dengarkan klasifikasi agar sisa napas lari terabaikan
         if (s.isGracePeriod) return;
 
         const isVocal = rms >= vad.threshold && zcr <= vad.maxVocalZcr;
 
         if (!uttActiveRef.current) {
-          // Simpan pre-roll buffer ~150ms
           preRollRef.current.push(samples16k);
           preRollSamplesRef.current += samples16k.length;
           while (
@@ -362,9 +405,8 @@ export default function PlayPage() {
             const centered = SyllableClassifier.centerAroundPeak(merged, 16000);
             const result = classifier.predictWaveform(
               centered,
-            ) as SyllablePredictionResult;
+            ) as unknown as SyllablePredictionResult;
 
-            // Abaikan kelas 'lainnya' dan prediksi tidak jelas di bawah threshold
             if (result.predictedClass === "lainnya" || !result.passedThreshold) {
               setAiStatusText("Suara latar / kurang jelas, coba ucapkan lagi...");
               return;
@@ -375,9 +417,7 @@ export default function PlayPage() {
               `AI Mendengar: "${result.predictedClass.toUpperCase()}" (${confPct}%)`,
             );
 
-            if (
-              result.predictedClass === s.activeSyllable.toLowerCase()
-            ) {
+            if (result.predictedClass === s.activeSyllable.toLowerCase()) {
               handleCorrectRef.current();
             } else {
               handleIncorrectRef.current();
@@ -387,37 +427,45 @@ export default function PlayPage() {
         return;
       }
 
-      // B. Mode Lari (VAD Engine)
+      // B. Mode Movement (hanya VADEngine agar GPU fokus di 3D 60 FPS)
       if (!s.isPromptOpen && !s.isMouthGuideOpen && s.animOverride === null) {
         const res = vad.processFrame(samples16k, nowMs);
-        setLiveRms(res.rms);
-        setIsVadRunning(res.isRunning);
+        meterDataRef.current.rms = res.rms;
+        meterDataRef.current.isRunning = res.isRunning;
+
+        if (res.isRunning !== isVoiceActiveRef.current) {
+          isVoiceActiveRef.current = res.isRunning;
+          setIsVadRunning(res.isRunning);
+        }
 
         if (res.isRunning) {
           if (breathStartMsRef.current === null) {
             breathStartMsRef.current = nowMs;
           }
-          setCurrentBreathSec((nowMs - breathStartMsRef.current) / 1000);
+          meterDataRef.current.breathSec = (nowMs - breathStartMsRef.current) / 1000;
         } else if (breathStartMsRef.current !== null) {
-          flushActiveBreath(nowMs);
+          flushBreathRef.current(nowMs);
         }
       }
-    },
-    [flushActiveBreath, resetUtteranceBuffer],
-  );
+    };
 
-  const {
-    status: micStatus,
-    errorMessage: micError,
-    startMic,
-    stopMic,
-  } = useMicrophoneCapture({
-    onAudioFrame: handleAudioFrame,
-  });
+    const rafLoop = () => {
+      rafId = requestAnimationFrame(rafLoop);
+      const queue = audioQueueRef.current;
+      while (queue.length > 0) {
+        const frame = queue.shift();
+        if (frame) {
+          processAudioChunk(frame.samples, frame.nowMs);
+        }
+      }
+    };
 
-  useEffect(() => {
-    stopMicRef.current = stopMic;
-  }, [stopMic]);
+    rafId = requestAnimationFrame(rafLoop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      audioQueueRef.current = [];
+    };
+  }, [aiReady, micStatus, resetUtteranceBuffer]);
 
   // 4. Inisialisasi TensorFlow.js, SyllableClassifier, VADEngine & Stream Mikrofon
   useEffect(() => {
@@ -467,7 +515,6 @@ export default function PlayPage() {
   // Saat karakter berhenti ~3m di depan rintangan
   const handleReachObstacle = useCallback(
     (syllable: TargetSyllable) => {
-      // Catat napas berjalan sebelum jeda rintangan
       flushActiveBreath(performance.now());
       resetUtteranceBuffer();
 
@@ -478,7 +525,6 @@ export default function PlayPage() {
       setIsGracePeriod(true);
       setIsPromptOpen(true);
 
-      // Wajib jeda ~600ms sebelum mengaktifkan pendeteksian suku kata AI
       if (graceTimeoutRef.current) clearTimeout(graceTimeoutRef.current);
       graceTimeoutRef.current = setTimeout(() => {
         resetUtteranceBuffer();
@@ -488,7 +534,7 @@ export default function PlayPage() {
     [flushActiveBreath, resetUtteranceBuffer],
   );
 
-  // Kembali mencoba dari MouthGuideModal (jeda singkat 350ms agar klik tombol tidak terekam AI)
+  // Kembali mencoba dari MouthGuideModal (jeda 350ms agar klik tombol tidak terekam AI)
   const handleRetryFromGuide = useCallback(() => {
     resetUtteranceBuffer();
     setIsMouthGuideOpen(false);
@@ -503,7 +549,7 @@ export default function PlayPage() {
     }, 350);
   }, [resetUtteranceBuffer]);
 
-  // Tombol Selesai / Berhenti di HUD
+  // Tombol Berhenti / Selesai di HUD -> simpan statistik akhir & arahkan ke /statistics
   const handleStopSession = useCallback(() => {
     flushActiveBreath(performance.now());
     stopMic();
@@ -540,10 +586,14 @@ export default function PlayPage() {
     animOverride === null &&
     lives > 0;
 
-  const characterAnimation: CharacterAnimation =
-    animOverride ?? (isRunning ? "Run" : "Idle");
+  const isPaused =
+    !aiReady ||
+    micStatus !== "ready" ||
+    isPromptOpen ||
+    isMouthGuideOpen ||
+    lives === 0;
 
-  // Guard 1: Belum kalibrasi (sessionStorage kosong)
+  // Guard 1: Belum kalibrasi
   if (calibrationChecked && !calibration) {
     return (
       <main className="min-h-screen w-full bg-gradient-to-b from-[#87e8ff] to-[#e9fbff] flex items-center justify-center p-4">
@@ -575,7 +625,7 @@ export default function PlayPage() {
     );
   }
 
-  // Guard 2: Nyawa habis saat membuka halaman /play
+  // Guard 2: Nyawa habis saat membuka /play
   if (storageReady && !canPlay && !gameOverInSession) {
     return (
       <main className="min-h-screen w-full bg-gradient-to-b from-[#87e8ff] to-[#e9fbff] flex items-center justify-center p-4">
@@ -612,36 +662,37 @@ export default function PlayPage() {
     );
   }
 
-  const isLoadingEngines = !aiReady || micStatus === "idle" || micStatus === "requesting";
-  const hasEngineError = Boolean(aiError) || micStatus === "denied" || micStatus === "error";
+  const isLoadingEngines =
+    !aiReady || micStatus === "idle" || micStatus === "requesting";
+  const hasEngineError =
+    Boolean(aiError) || micStatus === "denied" || micStatus === "error";
 
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-[#87e8ff]">
-      {/* 3D WebGL Canvas Layer */}
-      <GameCanvas
-        isRunning={isRunning}
-        animation={characterAnimation}
-        trackSpeed={10}
-        season={season}
+      {/* Core Three.js Infinity Run Engine */}
+      <InfinityRunCanvas
+        isVoiceActive={isRunning}
+        isVoiceActiveRef={isVoiceActiveRef}
         score={score}
+        animation={animOverride}
+        season={season}
+        isPaused={isPaused}
         onReachObstacle={handleReachObstacle}
         triggerCorrectAnswerRef={triggerCorrectAnswerRef}
         triggerSkipObstacleRef={triggerSkipObstacleRef}
         instantSpawnRef={instantSpawnRef}
-        onObstacleDestroyed={() => {}}
       />
 
-      {/* Head-Up Display (Skor, Nyawa, Musim, Volume Meter VAD, Tombol Selesai) */}
-      <PlayHUD
+      {/* Gameplay HUD */}
+      <GameplayHUD
         isRunning={isRunning}
         score={score}
         lives={lives}
         season={season}
         intensityLevel={intensityLevel}
         hideControls={isMouthGuideOpen || isPromptOpen || lives === 0 || isLoadingEngines}
-        liveRms={liveRms}
         vadThreshold={calibration?.threshold ?? 0.025}
-        currentBreathSec={currentBreathSec}
+        meterDataRef={meterDataRef}
         onStopSession={handleStopSession}
       />
 

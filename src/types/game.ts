@@ -10,6 +10,7 @@ export const MAX_LIVES = 3;
 /** Suku kata target sesuai `public/ai-models/preprocess_config.json`. */
 export const TARGET_SYLLABLES = ["bu", "ma", "pa", "ti"] as const;
 export type TargetSyllable = (typeof TARGET_SYLLABLES)[number];
+export type TargetPhoneme = TargetSyllable;
 export type ClassifiedSyllable = TargetSyllable | "lainnya";
 
 /** Hasil inferensi dari `SyllableClassifier.predictWaveform()` (`src/lib/ai/syllableClassifier.js`). */
@@ -47,6 +48,7 @@ export interface CalibrationSessionData {
   sampleRate: number;
   calibratedAt: string;
 }
+export type CalibrationData = CalibrationSessionData;
 
 /** 3600 detik (1 jam) per nyawa sesuai docs/PROJECT_BRIEF.md. Override testing via NEXT_PUBLIC_COOLDOWN_MS. */
 export const COOLDOWN_MS =
@@ -85,6 +87,7 @@ export interface CurrentSessionStatistics {
   breath_segments_seconds: number[];
   phoneme_accuracy: Record<string, PhonemeStat>;
 }
+export type SessionStatistics = CurrentSessionStatistics;
 
 /** Format statistik kompatibel penuh dengan helper & PDF generator SE2. */
 export interface Statistics extends CurrentSessionStatistics {
