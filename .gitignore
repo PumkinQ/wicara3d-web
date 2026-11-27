@@ -39,3 +39,11 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# === Wicara3D Custom Ignores ===
+*.blend
+*.blend1
+*.fbx
+public/models/verification_sample.json
+raw_datasets/
+*.zip

@@ -1,0 +1,25 @@
+{
+  "sample_rate": 16000,
+  "duration_samples": 16000,
+  "frame_length": 512,
+  "frame_step": 256,
+  "fft_length": 512,
+  "num_mel_bins": 40,
+  "lower_edge_hertz": 80.0,
+  "upper_edge_hertz": 7600.0,
+  "classes": [
+    "bu",
+    "ma",
+    "pa",
+    "ti",
+    "lainnya"
+  ],
+  "model_type": "layers_model",
+  "input_shape": [
+    1,
+    61,
+    40,
+    1
+  ],
+  "confidence_threshold": 0.72
+}
