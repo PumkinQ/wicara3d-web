@@ -9,6 +9,8 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@react-three/drei": "^10.7.9",
+    "@react-three/fiber": "^9.8.2",
     "@tensorflow/tfjs": "^4.22.0",
     "@types/three": "^0.187.0",
     "html2canvas": "^1.4.1",
