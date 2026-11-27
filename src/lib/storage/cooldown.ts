@@ -18,14 +18,35 @@ function resolveAnchorMs(s: UserState, now: number): number {
   return now;
 }
 
+function computeTotalElapsed(s: UserState, now: number): number {
+  const anchor = resolveAnchorMs(s, now);
+  const delta = Math.max(0, now - anchor);
+  return Math.max(0, s.cooldown_elapsed_ms) + delta;
+}
+
 /** Sisa waktu (ms) menuju pemulihan +1 nyawa berikutnya pada waktu `now`. */
 export function remainingMs(s: UserState, now: number): number {
   if (s.current_lives >= MAX_LIVES) return 0;
-  const anchor = resolveAnchorMs(s, now);
-  const delta = Math.max(0, now - anchor);
-  const totalElapsed = s.cooldown_elapsed_ms + delta;
+  const totalElapsed = computeTotalElapsed(s, now);
+  const gained = Math.floor(totalElapsed / COOLDOWN_MS);
+  if (s.current_lives + gained >= MAX_LIVES) return 0;
   const mod = totalElapsed % COOLDOWN_MS;
-  return totalElapsed >= COOLDOWN_MS ? Math.max(0, COOLDOWN_MS - mod) : Math.max(0, COOLDOWN_MS - totalElapsed);
+  return Math.max(0, COOLDOWN_MS - mod);
+}
+
+/** Sisa waktu (ms) menuju nyawa penuh (MAX_LIVES = 3/3) pada waktu `now`. */
+export function fullLivesRemainingMs(s: UserState, now: number): number {
+  if (s.current_lives >= MAX_LIVES) return 0;
+  const missingLives = MAX_LIVES - s.current_lives;
+  const totalNeeded = missingLives * COOLDOWN_MS;
+  const totalElapsed = computeTotalElapsed(s, now);
+  return Math.max(0, totalNeeded - totalElapsed);
+}
+
+/** True jika minimal +1 nyawa sudah siap dipulihkan pada waktu `now` namun belum di-settle. */
+export function hasPendingLifeRecovery(s: UserState, now: number): boolean {
+  if (s.current_lives >= MAX_LIVES) return false;
+  return computeTotalElapsed(s, now) >= COOLDOWN_MS;
 }
 
 /** Mulai timer regenerasi jika sebelumnya penuh; bila sudah berjalan, pertahankan timer berjalan. */

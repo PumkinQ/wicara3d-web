@@ -4,8 +4,6 @@
 // dan kontrak modul SE2 (`statistics`).
 
 import {
-  LEVELS_PER_STAGE,
-  MAX_LEVEL,
   STORAGE_KEY,
   STORAGE_VERSION,
   createDefaultData,
@@ -15,7 +13,7 @@ import {
   type SessionEndReason,
   type Statistics,
 } from "@/types/game";
-import { startCooldown } from "./cooldown";
+import { settle, startCooldown } from "./cooldown";
 
 interface Envelope {
   v: number;
@@ -76,9 +74,27 @@ function withDefaults(d: GameData): GameData {
       : [],
   };
 
+  if (mergedStats.breath_sample_count === 0 && mergedStats.breath_segments_seconds.length > 0) {
+    const validSegments = mergedStats.breath_segments_seconds.filter(
+      (v) => Number.isFinite(v) && v > 0,
+    );
+    if (validSegments.length > 0) {
+      const total = validSegments.reduce((acc, v) => acc + v, 0);
+      const max = Math.max(...validSegments);
+      const avg = Math.round((total / validSegments.length) * 10) / 10;
+      mergedStats.breath_segments_seconds = validSegments;
+      mergedStats.breath_sample_count = validSegments.length;
+      mergedStats.breath_total_seconds = Math.round(total * 10) / 10;
+      mergedStats.max_breath_duration_seconds = Math.max(
+        mergedStats.max_breath_duration_seconds,
+        Math.round(max * 10) / 10,
+      );
+      mergedStats.average_breath_duration_seconds = avg;
+    }
+  }
+
   return {
     user_state: { ...def.user_state, ...d.user_state },
-    progress: { ...def.progress, ...d.progress },
     statistics: mergedStats,
     current_session_statistics: toCurrentSessionStatistics(mergedStats),
   };
@@ -137,13 +153,18 @@ export const reducers = {
     return withSyncedStats(d, createEmptyStatistics(now));
   },
 
-  /** Dipanggil saat gagal kedua di rintangan: kurangi 1 nyawa dan pastikan timer regenerasi 1 jam aktif. */
+  /** Dipanggil saat gagal kedua di rintangan: settle dulu agar nyawa pulih tidak hilang, lalu kurangi 1 nyawa. */
   loseLife(d: GameData, now: number): GameData {
-    if (d.user_state.current_lives <= 0) return d;
-    const nextLives = Math.max(0, d.user_state.current_lives - 1);
+    const settled = settle(d.user_state, now);
+    if (settled.current_lives <= 0) {
+      return {
+        ...d,
+        user_state: settled,
+      };
+    }
     return {
       ...d,
-      user_state: startCooldown(d.user_state, now, nextLives),
+      user_state: startCooldown(settled, now, settled.current_lives - 1),
     };
   },
 
@@ -186,6 +207,7 @@ export const reducers = {
 
   /** Catat rintangan berhasil dilewati (+1) dan perbarui skor akhir & high_score. */
   recordObstacleCleared(d: GameData, newScore: number): GameData {
+    if (!Number.isFinite(newScore)) return d;
     const safeScore = Math.max(0, Math.round(newScore));
     const nextStats: Statistics = {
       ...d.statistics,
@@ -206,8 +228,12 @@ export const reducers = {
     d: GameData,
     payload: { score: number; playTimeSeconds: number; endReason: SessionEndReason },
   ): GameData {
-    const safeScore = Math.max(0, Math.round(payload.score));
-    const safeTime = Math.max(0, Math.round(payload.playTimeSeconds));
+    const safeScore = Number.isFinite(payload.score)
+      ? Math.max(0, Math.round(payload.score))
+      : d.statistics.final_score;
+    const safeTime = Number.isFinite(payload.playTimeSeconds)
+      ? Math.max(0, Math.round(payload.playTimeSeconds))
+      : d.statistics.play_time_seconds;
     const nextStats: Statistics = {
       ...d.statistics,
       final_score: safeScore,
@@ -233,20 +259,5 @@ export const reducers = {
       total_play_time_seconds: nextTime,
     };
     return withSyncedStats(d, nextStats);
-  },
-
-  /** Level global (1-30) selesai -> buka level berikutnya & stage terkait. */
-  completeLevel(d: GameData, level: number): GameData {
-    if (!Number.isFinite(level)) return d;
-    const clamped = Math.min(MAX_LEVEL, Math.max(1, Math.floor(level)));
-    const highest = Math.max(d.progress.highest_level_reached, Math.min(clamped + 1, MAX_LEVEL));
-    const stages = Math.ceil(highest / LEVELS_PER_STAGE);
-    return {
-      ...d,
-      progress: {
-        highest_level_reached: highest,
-        unlocked_stages: Array.from({ length: stages }, (_, i) => i + 1),
-      },
-    };
   },
 };
