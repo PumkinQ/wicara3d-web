@@ -1,24 +1,17 @@
 // src/lib/pdf/report.ts
-// Generator laporan klinis PDF (sisi client). Library dimuat dinamis -> bundle awal tetap kecil.
+// Generator laporan klinis PDF v1.2 (Infinity Run, sisi client).
+// Library dimuat dinamis agar bundle awal tetap kecil & tahan terhadap warna oklch() Tailwind CSS v4.
 
 import type { jsPDF } from "jspdf";
-import {
-  formatDurationIndo,
-  getStatisticsSummary,
-  type PhonemeChartDatum,
-} from "@/lib/storage/helpers";
-import type { GameData } from "@/types/game";
+import { getStatisticsSummary, type PhonemeChartDatum } from "@/lib/storage/helpers";
+import type { GameData, SessionEndReason } from "@/types/game";
+import type { Season } from "@/types/gameplay";
 
 export interface ReportOptions {
   patientName?: string;
-  /** Elemen HTML grafik (mis. <div ref> pembungkus chart Recharts) untuk disematkan via html2canvas. */
+  /** Elemen HTML grafik (mis. <div ref> pembungkus chart) untuk disematkan via html2canvas. */
   chartElement?: HTMLElement | null;
 }
-
-const pct = (success: number, attempts: number) =>
-  attempts ? Math.round((success / attempts) * 100) : 0;
-
-const assess = (p: number) => (p >= 80 ? "Baik" : p >= 50 ? "Cukup" : "Perlu latihan");
 
 interface NativeChartLayout {
   startY: number;
@@ -27,16 +20,164 @@ interface NativeChartLayout {
   pageHeight: number;
 }
 
+const formatEndReason = (reason: SessionEndReason): string => {
+  switch (reason) {
+    case "game_over":
+      return "Nyawa Habis";
+    case "stopped":
+      return "Selesai";
+    default:
+      return "Berlangsung";
+  }
+};
+
+const formatSeasonLabel = (season: Season): string => {
+  switch (season) {
+    case "hujan":
+      return "Hujan";
+    case "salju":
+      return "Salju";
+    default:
+      return "Cerah";
+  }
+};
+
+const formatSessionTimestamp = (iso: string): string => {
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return "-";
+  return new Date(parsed).toLocaleString("id-ID", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+};
+
 /**
- * Fallback grafik batang horizontal native menggunakan primitive jsPDF (`rect` + label teks).
- * Dipakai saat `chartElement` tidak diberikan atau `html2canvas` gagal mem-parsing warna `oklch()` Tailwind CSS v4.
+ * Fallback grafik batang vertikal native jsPDF untuk Durasi Kestabilan Napas per Segmen.
+ * Mengembalikan posisi Y akhir agar grafik berikutnya bisa diletakkan tepat di bawahnya.
+ */
+function drawNativeBreathChart(
+  doc: jsPDF,
+  segments: number[],
+  averageSeconds: number,
+  { startY, margin, pageWidth, pageHeight }: NativeChartLayout,
+): number {
+  const MAX_BARS = 18;
+  const headerHeight = 14;
+  const plotHeight = 38;
+  const footerHeight = 9;
+  const totalHeight = segments.length > 0 ? headerHeight + plotHeight + footerHeight : 24;
+
+  let y = startY;
+  if (y + totalHeight > pageHeight - 20) {
+    doc.addPage();
+    y = margin;
+  }
+
+  // Judul grafik
+  doc.setFont("helvetica", "bold").setFontSize(11).setTextColor(30);
+  doc.text("Grafik Durasi Kestabilan Napas per Segmen", margin, y + 4);
+
+  const startIdx = Math.max(0, segments.length - MAX_BARS);
+  const visible = segments.slice(startIdx);
+
+  doc.setFont("helvetica", "normal").setFontSize(8).setTextColor(110);
+  const subtitle =
+    segments.length === 0
+      ? "Belum ada data segmen napas pada sesi ini"
+      : segments.length > MAX_BARS
+        ? `Menampilkan ${visible.length} segmen terakhir dari ${segments.length} segmen (satuan detik)`
+        : `Total ${segments.length} segmen napas tercatat (satuan detik)`;
+  doc.text(subtitle, margin, y + 9);
+
+  if (visible.length === 0) {
+    doc.setDrawColor(203, 213, 225);
+    doc.setFillColor(248, 250, 252);
+    doc.rect(margin, y + 12, pageWidth - 2 * margin, 10, "FD");
+    doc.setFont("helvetica", "italic").setFontSize(8.5).setTextColor(100);
+    doc.text(
+      "Belum ada segmen napas yang tercatat pada sesi permainan ini.",
+      pageWidth / 2,
+      y + 18.2,
+      { align: "center" },
+    );
+    return y + 24;
+  }
+
+  const yAxisW = 14;
+  const plotX = margin + yAxisW;
+  const plotY = y + headerHeight;
+  const plotW = Math.max(60, pageWidth - 2 * margin - yAxisW);
+  const maxVal = Math.max(1, ...visible, averageSeconds);
+  const yMax = Math.ceil(maxVal * 1.15);
+
+  // Grid horizontal (0%, 50%, 100%)
+  const gridLevels = [0, 0.5, 1];
+  for (const ratio of gridLevels) {
+    const gy = plotY + plotHeight * (1 - ratio);
+    doc.setDrawColor(226, 232, 240);
+    doc.line(plotX, gy, plotX + plotW, gy);
+    doc.setFont("helvetica", "normal").setFontSize(7).setTextColor(120);
+    doc.text(`${(yMax * ratio).toFixed(1)}s`, plotX - 2, gy + 1.5, { align: "right" });
+  }
+
+  // Batang vertikal per segmen
+  const slotW = plotW / visible.length;
+  const barW = Math.min(10, Math.max(3, slotW * 0.62));
+
+  visible.forEach((sec, idx) => {
+    const barH = Math.max(1, (sec / yMax) * plotHeight);
+    const bx = plotX + idx * slotW + (slotW - barW) / 2;
+    const by = plotY + plotHeight - barH;
+
+    doc.setFillColor(14, 116, 144);
+    doc.rect(bx, by, barW, barH, "F");
+
+    // Label durasi di atas batang
+    doc.setFont("helvetica", "normal").setFontSize(6.5).setTextColor(30);
+    doc.text(`${sec.toFixed(1)}`, bx + barW / 2, Math.max(plotY - 1, by - 1.2), {
+      align: "center",
+    });
+
+    // Label nomor segmen di bawah sumbu X
+    doc.setFont("helvetica", "normal").setFontSize(6.5).setTextColor(100);
+    doc.text(`#${startIdx + idx + 1}`, bx + barW / 2, plotY + plotHeight + 4, {
+      align: "center",
+    });
+  });
+
+  // Garis referensi rata-rata durasi napas
+  if (averageSeconds > 0 && averageSeconds <= yMax) {
+    const avgY = plotY + plotHeight - (averageSeconds / yMax) * plotHeight;
+    doc.setDrawColor(217, 119, 6);
+    doc.line(plotX, avgY, plotX + plotW, avgY);
+    doc.setFont("helvetica", "bold").setFontSize(7).setTextColor(180, 83, 9);
+    doc.text(
+      `Rata-rata: ${averageSeconds.toFixed(1)} dtk`,
+      plotX + plotW,
+      Math.max(plotY + 3, avgY - 1.2),
+      { align: "right" },
+    );
+  }
+
+  // Garis dasar sumbu X
+  doc.setDrawColor(148, 163, 184);
+  doc.line(plotX, plotY + plotHeight, plotX + plotW, plotY + plotHeight);
+
+  return plotY + plotHeight + footerHeight;
+}
+
+/**
+ * Fallback grafik batang horizontal native jsPDF untuk Akurasi Pelafalan per Suku Kata.
  */
 function drawNativeAccuracyChart(
   doc: jsPDF,
   items: PhonemeChartDatum[],
   { startY, margin, pageWidth, pageHeight }: NativeChartLayout,
-): void {
-  if (items.length === 0) return;
+): number {
+  if (items.length === 0) return startY;
 
   const rowHeight = 9;
   const barHeight = 5;
@@ -103,6 +244,8 @@ function drawNativeAccuracyChart(
   doc.text("0%", barX, rowY + 4);
   doc.text("50%", barX + barMaxW / 2, rowY + 4, { align: "center" });
   doc.text("100%", barX + barMaxW, rowY + 4, { align: "right" });
+
+  return rowY + axisHeight;
 }
 
 export async function generateClinicalReport(
@@ -121,6 +264,8 @@ export async function generateClinicalReport(
   const lastY = () => (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
   const THEME: [number, number, number] = [15, 118, 110];
 
+  const summary = getStatisticsSummary(data);
+
   // Header
   doc.setFillColor(...THEME);
   doc.rect(0, 0, W, 28, "F");
@@ -128,55 +273,62 @@ export async function generateClinicalReport(
   doc.setFont("helvetica", "bold").setFontSize(16);
   doc.text("LAPORAN TERAPI WICARA & PERNAPASAN", M, 13);
   doc.setFont("helvetica", "normal").setFontSize(10);
-  doc.text("Wicara3D - Laporan Klinis Otomatis", M, 20);
+  doc.text("Wicara3D - Laporan Klinis Sesi Permainan Terakhir (Infinity Run)", M, 20);
 
-  // Identitas
-  doc.setTextColor(30).setFontSize(10);
-  doc.text(`Nama Pasien   : ${patientName?.trim() || "-"}`, M, 38);
+  // Identitas & Metadata Sesi
+  doc.setTextColor(30).setFontSize(9.5);
+  doc.text(`Nama Pasien       : ${patientName?.trim() || "-"}`, M, 36);
   doc.text(
-    `Tanggal Cetak : ${new Date().toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" })}`,
+    `Tanggal Cetak     : ${new Date().toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" })}`,
     M,
-    44,
+    41.5,
   );
+  doc.text(`Waktu Sesi        : ${formatSessionTimestamp(summary.sessionId)}`, M, 47);
+  doc.text(`Status Akhir Sesi : ${formatEndReason(summary.endReason)}`, M, 52.5);
 
-  // Ringkasan
-  const { statistics: st, progress: pr } = data;
-  const summary = getStatisticsSummary(data);
-  const avgBreath = st.breath_sample_count ? st.breath_total_seconds / st.breath_sample_count : 0;
-
+  // Ringkasan Sesi (v1.2 Infinity Run)
   autoTable(doc, {
-    startY: 50,
-    head: [["Ringkasan", "Nilai"]],
+    startY: 58,
+    head: [["Ringkasan Sesi", "Nilai"]],
     body: [
-      ["Total waktu bermain", formatDurationIndo(st.total_play_time_seconds)],
-      ["Durasi napas terpanjang", `${st.max_breath_duration_seconds.toFixed(1)} detik`],
-      ["Rata-rata durasi napas", `${avgBreath.toFixed(1)} detik`],
-      ["Level tertinggi terbuka", `${pr.highest_level_reached} / 30`],
-      ["Stage terbuka", `${pr.unlocked_stages.length} / 3`],
+      ["Skor Akhir Sesi", `${summary.finalScore} PTS (Rekor Tertinggi: ${summary.highScore} PTS)`],
+      ["Rintangan Dilewati", `${summary.obstaclesCleared} rintangan`],
+      [
+        "Tema Lingkungan & Intensitas",
+        `${formatSeasonLabel(summary.season)} (Intensitas Lv ${summary.intensityLevel})`,
+      ],
+      ["Total Waktu Bermain Sesi", summary.totalPlayTimeFormatted],
+      ["Durasi Napas Maksimal", `${summary.maxBreathSeconds.toFixed(1)} detik`],
+      [
+        "Rata-rata Durasi Napas",
+        `${summary.averageBreathSeconds.toFixed(1)} detik (${summary.breathSegmentsSeconds.length} segmen napas)`,
+      ],
     ],
     theme: "grid",
     headStyles: { fillColor: THEME },
-    columnStyles: { 0: { cellWidth: 70 } },
+    columnStyles: { 0: { cellWidth: 72 } },
   });
 
-  // Akurasi per suku kata (terendah dulu = prioritas terapi)
-  const rows = Object.entries(st.phoneme_accuracy)
-    .filter(([k, v]) => k.trim() !== "" && k.trim().toLowerCase() !== "lainnya" && v.attempts > 0)
-    .map(([k, v]) => ({ k: k.toUpperCase(), ...v, p: pct(v.success, v.attempts) }))
-    .sort((a, b) => a.p - b.p);
-
+  // Tabel Akurasi per Suku Kata (terendah dulu = prioritas terapi)
+  const hasAnyAttempt = summary.phonemeChartData.some((item) => item.attempts > 0);
   autoTable(doc, {
     startY: lastY() + 8,
     head: [["Suku Kata", "Percobaan", "Berhasil", "Akurasi", "Penilaian"]],
-    body: rows.length
-      ? rows.map((r) => [r.k, r.attempts, r.success, `${r.p}%`, assess(r.p)])
-      : [[{ content: "Belum ada data pelafalan.", colSpan: 5, styles: { halign: "center" } }]],
+    body: hasAnyAttempt
+      ? summary.phonemeChartData.map((r) => [
+          r.label,
+          r.attempts,
+          r.success,
+          r.attempts > 0 ? `${r.accuracy}%` : "-",
+          r.status,
+        ])
+      : [[{ content: "Belum ada data pelafalan pada sesi ini.", colSpan: 5, styles: { halign: "center" } }]],
     theme: "grid",
     headStyles: { fillColor: THEME },
   });
 
   // Grafik: coba tangkap DOM via html2canvas; jika gagal (mis. warna oklch() Tailwind v4)
-  // atau chartElement tidak diberikan, gambar grafik batang native jsPDF.
+  // atau chartElement tidak dikirim, gambar 2 grafik native jsPDF (napas & akurasi suku kata).
   let chartEmbedded = false;
   if (chartElement) {
     try {
@@ -194,13 +346,25 @@ export async function generateClinicalReport(
         chartEmbedded = true;
       }
     } catch {
-      // Fallback ke grafik batang native jsPDF di bawah
+      // Fallback ke 2 grafik native jsPDF di bawah
     }
   }
 
   if (!chartEmbedded) {
+    const breathEndY = drawNativeBreathChart(
+      doc,
+      summary.breathSegmentsSeconds,
+      summary.averageBreathSeconds,
+      {
+        startY: lastY() + 10,
+        margin: M,
+        pageWidth: W,
+        pageHeight: H,
+      },
+    );
+
     drawNativeAccuracyChart(doc, summary.phonemeChartData, {
-      startY: lastY() + 10,
+      startY: breathEndY + 8,
       margin: M,
       pageWidth: W,
       pageHeight: H,

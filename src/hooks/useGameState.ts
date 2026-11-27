@@ -3,7 +3,13 @@
 // Satu pintu untuk state game: 3 nyawa, regenerasi 1 nyawa/jam, high score, & statistik per sesi.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { formatCountdown, remainingMs, settle } from "@/lib/storage/cooldown";
+import {
+  formatCountdown,
+  fullLivesRemainingMs,
+  hasPendingLifeRecovery,
+  remainingMs,
+  settle,
+} from "@/lib/storage/cooldown";
 import { syncClock, trustedNow } from "@/lib/storage/clock";
 import { loadGame, reducers, resetGame, saveGame } from "@/lib/storage/data-manager";
 import { MAX_LIVES, STORAGE_KEY, type GameData, type SessionEndReason } from "@/types/game";
@@ -18,13 +24,16 @@ const settleData = (d: GameData, now: number): GameData => ({
 export function useGameState() {
   const [data, setData] = useState<GameData | null>(null);
   const [remaining, setRemaining] = useState(0);
+  const [fullRemaining, setFullRemaining] = useState(0);
   const ref = useRef<GameData | null>(null);
 
   /** Terapkan state ke memori & hitung sisa cooldown segera (cegah kedipan "00:00:00"). */
   const applyState = useCallback((next: GameData, now = trustedNow()) => {
     ref.current = next;
     setData(next);
-    setRemaining(next.user_state.current_lives < MAX_LIVES ? remainingMs(next.user_state, now) : 0);
+    const regenerating = next.user_state.current_lives < MAX_LIVES;
+    setRemaining(regenerating ? remainingMs(next.user_state, now) : 0);
+    setFullRemaining(regenerating ? fullLivesRemainingMs(next.user_state, now) : 0);
   }, []);
 
   /** Satu-satunya jalur perubahan state: update ref + state + sisa cooldown + LocalStorage. */
@@ -77,14 +86,21 @@ export function useGameState() {
       const d = ref.current;
       if (!d || d.user_state.current_lives >= MAX_LIVES) {
         setRemaining(0);
+        setFullRemaining(0);
         return;
       }
 
       const now = trustedNow();
       const left = remainingMs(d.user_state, now);
+      const fullLeft = fullLivesRemainingMs(d.user_state, now);
       setRemaining(left);
+      setFullRemaining(fullLeft);
 
-      if (left <= 1000 || now - lastCheckpoint >= CHECKPOINT_MS) {
+      if (
+        hasPendingLifeRecovery(d.user_state, now) ||
+        left === 0 ||
+        now - lastCheckpoint >= CHECKPOINT_MS
+      ) {
         lastCheckpoint = now;
         commit(settleData(d, now), now);
       }
@@ -122,6 +138,8 @@ export function useGameState() {
       isRegenerating,
       cooldownRemainingMs: remaining,
       cooldownLabel: formatCountdown(remaining), // "00:59:59"
+      fullLivesRemainingMs: fullRemaining,
+      fullLivesLabel: formatCountdown(fullRemaining), // "02:59:59"
       startNewSession: () => mutate((d) => reducers.startNewSession(d, trustedNow())),
       loseLife: () => mutate((d) => reducers.loseLife(d, trustedNow())),
       recordPhoneme: (p: string, ok: boolean) => mutate((d) => reducers.recordPhoneme(d, p, ok)),
@@ -135,9 +153,8 @@ export function useGameState() {
         endReason: SessionEndReason;
       }) => mutate((d) => reducers.finalizeSession(d, payload)),
       addPlayTime: (sec: number) => mutate((d) => reducers.addPlayTime(d, sec)),
-      completeLevel: (lvl: number) => mutate((d) => reducers.completeLevel(d, lvl)),
       reset: () => commit(resetGame()),
     }),
-    [data, lives, highScore, isRegenerating, remaining, mutate, commit],
+    [data, lives, highScore, isRegenerating, remaining, fullRemaining, mutate, commit],
   );
 }

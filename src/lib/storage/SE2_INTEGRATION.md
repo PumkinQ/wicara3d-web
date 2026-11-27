@@ -1,114 +1,135 @@
-# Panduan Integrasi SE 2 (Storage, Cooldown, Statistik & PDF)
+# Panduan Integrasi SE 2 — Wicara3D v1.2 (Infinity Run)
 
-Dokumen ini merangkum kontrak API dari area SE 2 (`src/types/`, `src/lib/storage/`, `src/lib/pdf/`, `src/hooks/`) agar SE 1 dapat langsung mengintegrasikannya ke halaman UI (`/play`, `/stages`, `/statistics`, dll.) tanpa perlu membaca detail internal penyimpanan.
+Dokumen ini merangkum kontrak API dari area SE 2 (`src/types/game.ts`, `src/lib/storage/`, `src/lib/pdf/`, `src/hooks/useGameState.ts`) sesuai `docs/PROJECT_BRIEF.md` v1.2:
+- **Mode Permainan**: *Infinity Run* (skor `+50`/rintangan, eskalasi intensitas per `500` poin, tema Cerah/Hujan/Salju).
+- **Sistem Nyawa**: Maksimal **3 nyawa**, regenerasi **+1 nyawa setiap 1 jam (`COOLDOWN_MS`)** dengan kalkulasi anti-manipulasi jam.
+- **Statistik Per-Sesi**: Disimpan di `current_session_statistics` (dan disinkronkan dengan `statistics`), otomatis di-reset saat `startNewSession()` dipanggil.
 
 ---
 
 ## 1. Hook Utama: `useGameState()`
 
-Import dari `@/hooks/useGameState` (hanya di Client Component dengan `"use client"`).
+Import dari `@/hooks/useGameState` (khusus Client Component dengan `"use client"`).
 
 ```tsx
 "use client";
 
 import { useGameState } from "@/hooks/useGameState";
-import type { SyllablePredictionResult, TargetSyllable, VADFrameResult } from "@/types/game";
+import type {
+  SyllablePredictionResult,
+  TargetSyllable,
+  VADFrameResult,
+} from "@/types/game";
 
 export function PlayExample() {
   const {
     ready,
     data,
-    lives,
-    canPlay,
-    cooldownRemainingMs,
-    cooldownLabel, // "05:59:59" (langsung akurat saat mount, tidak berkedip "00:00:00")
-    loseLife,
-    recordPhoneme,
-    recordBreath,
-    recordBreathMs,
-    addPlayTime,
-    completeLevel,
-    reset,
+    lives,                  // 0..3
+    highScore,              // rekor skor tertinggi persisten
+    canPlay,                // true selama ready && lives > 0
+    isRegenerating,         // true selama lives < 3
+    cooldownRemainingMs,    // sisa ms menuju +1 nyawa berikutnya
+    cooldownLabel,          // "00:59:59" (langsung akurat, tanpa kedipan "00:00:00")
+    fullLivesRemainingMs,   // sisa ms menuju nyawa penuh 3/3
+    fullLivesLabel,         // "02:59:59"
+    startNewSession,        // reset statistik sesi baru (nyawa & highScore tetap aman)
+    loseLife,               // settle nyawa dulu lalu kurangi 1 nyawa & aktifkan timer 1 jam
+    recordPhoneme,          // catat pelafalan ("bu" | "ma" | "pa" | "ti")
+    recordBreath,           // catat 1 segmen durasi napas stabil (detik)
+    recordBreathMs,         // catat 1 segmen durasi napas stabil (milidetik dari VADEngine)
+    recordObstacleCleared,  // +1 rintangan dilewati & update skor + highScore
+    finalizeSession,        // simpan skor akhir, durasi, endReason ("game_over" | "stopped")
+    addPlayTime,            // tambah durasi bermain sesi (detik)
+    reset,                  // reset seluruh data ke default
   } = useGameState();
 
   if (!ready) return <p>Memuat data...</p>;
 
-  // Contoh: setelah AI menilai pelafalan target suku kata
+  // Mulai sesi Infinity Run baru
+  const handleStart = () => startNewSession();
+
+  // Setelah AI menilai pelafalan suku kata target
   const handlePrediction = (target: TargetSyllable, result: SyllablePredictionResult) => {
     const isCorrect = result.passedThreshold && result.predictedClass === target;
-    // Kelas "lainnya" atau string kosong otomatis diabaikan jika tidak sengaja dikirim
+    // Kelas "lainnya" atau string kosong otomatis diabaikan
     recordPhoneme(target, isCorrect);
   };
 
-  // Contoh: setelah satu rintangan VAD selesai (langsung terima milidetik dari VADEngine)
-  const handleBreathDone = (vadFrame: VADFrameResult) => {
-    if (vadFrame.maxStableDurationMs) {
-      recordBreathMs(vadFrame.maxStableDurationMs);
+  // Setelah segmen napas stabil selesai (milidetik dari VADEngine)
+  const handleBreathSegment = (frame: VADFrameResult) => {
+    if (frame.stableDurationMs > 0) {
+      recordBreathMs(frame.stableDurationMs);
     }
   };
 
-  // Contoh: 3x gagal di rintangan -> kurangi nyawa (aman jika dipanggil saat cooldown)
-  const handleObstacleFailed = () => loseLife();
+  // Rintangan dilewati (+50 poin)
+  const handleCleared = (nextScore: number) => recordObstacleCleared(nextScore);
 
-  // Contoh: level selesai -> buka level berikutnya & stage terkait
-  const handleLevelWin = (globalLevel: number, elapsedSeconds: number) => {
-    addPlayTime(elapsedSeconds);
-    completeLevel(globalLevel);
+  // Gagal kedua setelah panduan mulut -> kurangi 1 nyawa
+  const handleSecondFail = () => loseLife();
+
+  // Sesi selesai (nyawa habis atau tombol Berhenti)
+  const handleEnd = (score: number, playTimeSeconds: number, isGameOver: boolean) => {
+    finalizeSession({
+      score,
+      playTimeSeconds,
+      endReason: isGameOver ? "game_over" : "stopped",
+    });
   };
 
   return (
     <div>
-      <p>Nyawa: {lives} / 3</p>
-      {!canPlay && <p>Istirahat dulu: {cooldownLabel} ({cooldownRemainingMs} ms)</p>}
+      <p>Nyawa: {lives}/3 | High Score: {highScore}</p>
+      {isRegenerating && (
+        <p>+1 nyawa dalam {cooldownLabel} (penuh dalam {fullLivesLabel})</p>
+      )}
+      <button disabled={!canPlay} onClick={handleStart}>Mulai Bermain</button>
     </div>
   );
 }
 ```
 
 Catatan perilaku penting:
-- **Sinkronisasi antar-tab**: `useGameState()` mendengarkan event `window` `"storage"` untuk `STORAGE_KEY`, sehingga perubahan nyawa/progres di satu tab otomatis memperbarui tab lain.
-- **Anti-reset cooldown**: `loseLife()` tidak akan mereset timer cooldown 6 jam bila user sudah berada dalam kondisi cooldown.
+- **Pemulihan instan**: Tick 1 detik memeriksa `hasPendingLifeRecovery()` sehingga nyawa langsung bertambah begitu 1 siklus `COOLDOWN_MS` selesai tanpa menunggu checkpoint 10 detik.
+- **Anti-hilang nyawa pulih**: `loseLife()` menjalankan `settle()` terlebih dahulu sebelum mengurangi nyawa.
+- **Sinkronisasi antar-tab**: `useGameState()` mendengarkan event `window` `"storage"` untuk `STORAGE_KEY`.
 
 ---
 
-## 2. Helper Level & Statistik: `src/lib/storage/helpers.ts`
+## 2. Helper Statistik Sesi: `src/lib/storage/helpers.ts`
 
 ```ts
-import {
-  fromGlobalLevel,
-  getStatisticsSummary,
-  isLevelUnlocked,
-  toGlobalLevel,
-} from "@/lib/storage/helpers";
+import { formatDurationIndo, getStatisticsSummary } from "@/lib/storage/helpers";
 
-// 1) Mapping URL /play?stage=2&level=3 <-> level global (1..30)
-const globalLvl = toGlobalLevel(2, 3); // 13
-const { stage, level } = fromGlobalLevel(13); // { stage: 2, level: 3 }
-
-// 2) Cek kunci tombol level di halaman pilih stage
-const unlocked = isLevelUnlocked(data.progress, 2, 3); // boolean
-
-// 3) Data siap pakai untuk halaman /statistics & grafik
 const summary = getStatisticsSummary(data);
 // summary = {
-//   totalPlayTimeFormatted: "12 menit 30 detik",
-//   averageBreathSeconds: 3.4,
-//   maxBreathSeconds: 5.2,
-//   overallAccuracyPercent: 78,
+//   totalPlayTimeFormatted: "3 menit 35 detik",
+//   averageBreathSeconds: 4.2,
+//   maxBreathSeconds: 7.4,
+//   overallAccuracyPercent: 81,
 //   phonemeChartData: [
-//     { phoneme: "ti", label: "TI", attempts: 4, success: 2, accuracy: 50, status: "Cukup" },
-//     { phoneme: "bu", label: "BU", attempts: 5, success: 4, accuracy: 80, status: "Baik" },
-//     ... // selalu mencakup semua TARGET_SYLLABLES ("bu", "ma", "pa", "ti") + fonem lain,
-//         // terurut dari akurasi terendah ke tertinggi
+//     { phoneme: "pa", label: "PA", attempts: 5, success: 3, accuracy: 60, status: "Cukup" },
+//     { phoneme: "ti", label: "TI", attempts: 4, success: 3, accuracy: 75, status: "Cukup" },
+//     { phoneme: "bu", label: "BU", attempts: 4, success: 4, accuracy: 100, status: "Baik" },
+//     { phoneme: "ma", label: "MA", attempts: 3, success: 3, accuracy: 100, status: "Baik" },
 //   ],
+//   sessionId: "2026-11-27T10:15:00.000Z",
+//   endReason: "game_over",
+//   finalScore: 650,
+//   highScore: 1250,
+//   obstaclesCleared: 13,
+//   breathSegmentsSeconds: [3.1, 5.2, 7.4, 4.0, 2.8],
+//   season: "hujan",
+//   intensityLevel: 2,
 // }
 ```
 
 ---
 
-## 3. Ekspor Laporan Klinis PDF: `generateClinicalReport()`
+## 3. Ekspor Laporan Klinis PDF v1.2: `generateClinicalReport()`
 
-Import dari `@/lib/pdf/report`. Library `jspdf`, `jspdf-autotable`, dan `html2canvas` di-load secara dinamis saat tombol ditekan sehingga tidak membebani bundle awal.
+Import dari `@/lib/pdf/report`. Library `jspdf`, `jspdf-autotable`, dan `html2canvas` di-load secara dinamis saat tombol ditekan.
 
 ```tsx
 "use client";
@@ -126,15 +147,17 @@ export function ExportPdfButton({ patientName }: { patientName?: string }) {
     await generateClinicalReport(data, {
       patientName,
       // Opsional: jika html2canvas gagal (mis. warna oklch() Tailwind CSS v4)
-      // atau chartElement tidak dikirim, PDF otomatis menggambar grafik batang native jsPDF.
+      // atau chartElement tidak dikirim, PDF otomatis menggambar 2 grafik native jsPDF:
+      // 1) Grafik Durasi Kestabilan Napas per Segmen (vertikal + garis rata-rata)
+      // 2) Grafik Akurasi Pelafalan per Suku Kata (horizontal)
       chartElement: chartRef.current,
     });
   };
 
   return (
     <div>
-      <div ref={chartRef}>{/* Komponen chart */}</div>
-      <button onClick={handleExport}>Unduh Laporan PDF</button>
+      <div ref={chartRef}>{/* Komponen grafik statistik sesi */}</div>
+      <button onClick={handleExport}>Unduh Laporan Klinis (PDF)</button>
     </div>
   );
 }
@@ -142,26 +165,16 @@ export function ExportPdfButton({ patientName }: { patientName?: string }) {
 
 ---
 
-## 4. Kontrak Tipe AI & VAD (`src/types/game.ts`)
+## 4. Cara Uji Cepat Regenerasi Nyawa (10 Detik/Nyawa) via `.env.local`
 
-Konstanta dan tipe berikut diselaraskan dengan `public/ai-models/preprocess_config.json`, `src/lib/ai/syllableClassifier.js`, dan `src/lib/audio/vadEngine.js`:
-- `TARGET_SYLLABLES` (`["bu", "ma", "pa", "ti"] as const`)
-- `TargetSyllable` (`"bu" | "ma" | "pa" | "ti"`)
-- `ClassifiedSyllable` (`TargetSyllable | "lainnya"`)
-- `SyllablePredictionResult`
-- `VADFrameResult`
-- `VADCalibrationResult`
+Secara default, durasi pemulihan adalah **1 jam per nyawa** (`3_600_000` ms, total 3 jam dari `0/3` ke `3/3`). Untuk pengujian lokal:
 
----
-
-## 5. Cara Uji Cepat Cooldown (10 Detik) via `.env.local`
-
-Secara default, durasi cooldown adalah **6 jam** (`21_600_000` ms). Untuk pengujian lokal tanpa menunggu 6 jam:
-
-1. Buat atau edit file `.env.local` di root proyek (jangan di-commit):
+1. Buat atau edit `.env.local` di root proyek (jangan di-commit):
    ```env
    NEXT_PUBLIC_COOLDOWN_MS=10000
    ```
 2. Restart dev server (`npm run dev`).
-3. Habiskan 3 nyawa (`loseLife()` 3x) -> cooldown akan berjalan selama **10 detik**, lalu nyawa otomatis pulih kembali menjadi 3.
-4. Uji anti-cheat & reload: refresh halaman di tengah countdown 10 detik untuk memastikan `cooldownLabel` langsung menampilkan sisa waktu tanpa berkedip `"00:00:00"`, dan buka 2 tab untuk memverifikasi sinkronisasi antar-tab.
+3. Uji skenario regenerasi:
+   - Kurangi nyawa (`3 -> 2 -> 1 -> 0`): `cooldownLabel` menampilkan hitung mundur `00:00:10` menuju `+1` nyawa berikutnya, dan `fullLivesLabel` menampilkan `00:00:30` menuju penuh `3/3`.
+   - Tunggu 10 detik -> nyawa langsung pulih `0 -> 1`, tombol bermain aktif kembali, lalu pulih `1 -> 2` di detik ke-20 dan `2 -> 3` di detik ke-30.
+   - Uji refresh halaman di tengah countdown dan buka 2 tab sekaligus untuk memverifikasi sinkronisasi antar-tab & anti-kedip `"00:00:00"`.
