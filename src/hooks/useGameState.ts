@@ -1,12 +1,12 @@
 "use client";
 // src/hooks/useGameState.ts
-// Satu pintu untuk state game: nyawa, cooldown 6 jam, progres, statistik.
+// Satu pintu untuk state game: 3 nyawa, regenerasi 1 nyawa/jam, high score, & statistik per sesi.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatCountdown, remainingMs, settle } from "@/lib/storage/cooldown";
 import { syncClock, trustedNow } from "@/lib/storage/clock";
 import { loadGame, reducers, resetGame, saveGame } from "@/lib/storage/data-manager";
-import { STORAGE_KEY, type GameData } from "@/types/game";
+import { MAX_LIVES, STORAGE_KEY, type GameData, type SessionEndReason } from "@/types/game";
 
 const CHECKPOINT_MS = 10_000; // simpan progres cooldown tiap 10 detik
 
@@ -24,7 +24,7 @@ export function useGameState() {
   const applyState = useCallback((next: GameData, now = trustedNow()) => {
     ref.current = next;
     setData(next);
-    setRemaining(next.user_state.is_in_cooldown ? remainingMs(next.user_state, now) : 0);
+    setRemaining(next.user_state.current_lives < MAX_LIVES ? remainingMs(next.user_state, now) : 0);
   }, []);
 
   /** Satu-satunya jalur perubahan state: update ref + state + sisa cooldown + LocalStorage. */
@@ -75,13 +75,16 @@ export function useGameState() {
     let lastCheckpoint = 0;
     const id = setInterval(() => {
       const d = ref.current;
-      if (!d?.user_state.is_in_cooldown) return setRemaining(0);
+      if (!d || d.user_state.current_lives >= MAX_LIVES) {
+        setRemaining(0);
+        return;
+      }
 
       const now = trustedNow();
       const left = remainingMs(d.user_state, now);
       setRemaining(left);
 
-      if (left === 0 || now - lastCheckpoint >= CHECKPOINT_MS) {
+      if (left <= 1000 || now - lastCheckpoint >= CHECKPOINT_MS) {
         lastCheckpoint = now;
         commit(settleData(d, now), now);
       }
@@ -106,24 +109,35 @@ export function useGameState() {
   }, [mutate]);
 
   const lives = data?.user_state.current_lives ?? 0;
-  const inCooldown = data?.user_state.is_in_cooldown ?? false;
+  const highScore = data?.user_state.high_score ?? 0;
+  const isRegenerating = data !== null && lives < MAX_LIVES;
 
   return useMemo(
     () => ({
       ready: data !== null,
       data,
       lives,
-      canPlay: data !== null && lives > 0 && !inCooldown,
+      highScore,
+      canPlay: data !== null && lives > 0,
+      isRegenerating,
       cooldownRemainingMs: remaining,
-      cooldownLabel: formatCountdown(remaining), // "05:59:59"
+      cooldownLabel: formatCountdown(remaining), // "00:59:59"
+      startNewSession: () => mutate((d) => reducers.startNewSession(d, trustedNow())),
       loseLife: () => mutate((d) => reducers.loseLife(d, trustedNow())),
       recordPhoneme: (p: string, ok: boolean) => mutate((d) => reducers.recordPhoneme(d, p, ok)),
       recordBreath: (sec: number) => mutate((d) => reducers.recordBreath(d, sec)),
       recordBreathMs: (ms: number) => mutate((d) => reducers.recordBreath(d, ms / 1000)),
+      recordObstacleCleared: (newScore: number) =>
+        mutate((d) => reducers.recordObstacleCleared(d, newScore)),
+      finalizeSession: (payload: {
+        score: number;
+        playTimeSeconds: number;
+        endReason: SessionEndReason;
+      }) => mutate((d) => reducers.finalizeSession(d, payload)),
       addPlayTime: (sec: number) => mutate((d) => reducers.addPlayTime(d, sec)),
       completeLevel: (lvl: number) => mutate((d) => reducers.completeLevel(d, lvl)),
       reset: () => commit(resetGame()),
     }),
-    [data, lives, inCooldown, remaining, mutate, commit],
+    [data, lives, highScore, isRegenerating, remaining, mutate, commit],
   );
 }

@@ -23,7 +23,8 @@ export function DebugPanel({
   onSimulateIncorrect,
   onInstantSpawn,
 }: DebugPanelProps) {
-  const [isCollapsed, setIsCollapsed] = useState(false);
+  // Collapsed by default per Phase 4A requirement
+  const [isCollapsed, setIsCollapsed] = useState(true);
 
   return (
     <aside aria-label="Wicara3D Debug Tools" className="fixed bottom-4 right-4 z-30 select-none font-sans">

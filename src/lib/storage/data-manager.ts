@@ -1,7 +1,7 @@
 // src/lib/storage/data-manager.ts
 // CRUD LocalStorage + reducer murni untuk setiap perubahan state game.
-// Data disimpan dengan tanda tangan (checksum) agar edit manual di DevTools terdeteksi.
-// Catatan: ini deterrent, bukan keamanan mutlak (semua kode client bisa dibaca).
+// Menjaga sinkronisasi antara skema PROJECT_BRIEF.md (`current_session_statistics`)
+// dan kontrak modul SE2 (`statistics`).
 
 import {
   LEVELS_PER_STAGE,
@@ -9,7 +9,11 @@ import {
   STORAGE_KEY,
   STORAGE_VERSION,
   createDefaultData,
+  createEmptyStatistics,
+  toCurrentSessionStatistics,
   type GameData,
+  type SessionEndReason,
+  type Statistics,
 } from "@/types/game";
 import { startCooldown } from "./cooldown";
 
@@ -35,13 +39,48 @@ function hash(str: string): string {
 
 const sign = (data: GameData) => hash(`wicara3d.v${STORAGE_VERSION}|${JSON.stringify(data)}`);
 
+/** Sinkronkan `statistics` dan `current_session_statistics` dalam satu pembaruan atomik. */
+function withSyncedStats(d: GameData, nextStats: Statistics): GameData {
+  return {
+    ...d,
+    statistics: nextStats,
+    current_session_statistics: toCurrentSessionStatistics(nextStats),
+  };
+}
+
 /** Gabungkan dengan default agar field baru di versi mendatang tidak undefined. */
 function withDefaults(d: GameData): GameData {
   const def = createDefaultData();
+  const mergedStats: Statistics = {
+    ...def.statistics,
+    ...d.statistics,
+    ...(d.current_session_statistics ?? {}),
+    total_play_time_seconds:
+      d.current_session_statistics?.play_time_seconds ??
+      d.statistics?.total_play_time_seconds ??
+      0,
+    play_time_seconds:
+      d.current_session_statistics?.play_time_seconds ??
+      d.statistics?.play_time_seconds ??
+      d.statistics?.total_play_time_seconds ??
+      0,
+    phoneme_accuracy: {
+      ...def.statistics.phoneme_accuracy,
+      ...(d.statistics?.phoneme_accuracy ?? {}),
+      ...(d.current_session_statistics?.phoneme_accuracy ?? {}),
+    },
+    breath_segments_seconds: Array.isArray(
+      d.current_session_statistics?.breath_segments_seconds ?? d.statistics?.breath_segments_seconds,
+    )
+      ? (d.current_session_statistics?.breath_segments_seconds ?? d.statistics.breath_segments_seconds)
+      : [],
+  };
+
   return {
     user_state: { ...def.user_state, ...d.user_state },
     progress: { ...def.progress, ...d.progress },
-    statistics: { ...def.statistics, ...d.statistics },
+    statistics: mergedStats,
+    current_session_statistics: toCurrentSessionStatistics(mergedStats),
   };
 }
 
@@ -93,18 +132,18 @@ export function resetGame(): GameData {
 // Fungsi murni: (state, args) -> state baru. Aman dipakai di hook maupun di luar React.
 
 export const reducers = {
-  /** Dipanggil saat 3 strike berturut-turut di satu rintangan. */
+  /** Reset statistik sesi untuk permainan baru tanpa menghapus nyawa, timer regenerasi, dan high score. */
+  startNewSession(d: GameData, now: number): GameData {
+    return withSyncedStats(d, createEmptyStatistics(now));
+  },
+
+  /** Dipanggil saat gagal kedua di rintangan: kurangi 1 nyawa dan pastikan timer regenerasi 1 jam aktif. */
   loseLife(d: GameData, now: number): GameData {
-    if (d.user_state.is_in_cooldown) return d;
-    const lives = Math.max(0, d.user_state.current_lives - 1);
-    if (lives === 0) return { ...d, user_state: startCooldown(d.user_state, now) };
+    if (d.user_state.current_lives <= 0) return d;
+    const nextLives = Math.max(0, d.user_state.current_lives - 1);
     return {
       ...d,
-      user_state: {
-        ...d.user_state,
-        current_lives: lives,
-        last_life_lost_timestamp: new Date(now).toISOString(),
-      },
+      user_state: startCooldown(d.user_state, now, nextLives),
     };
   },
 
@@ -113,42 +152,87 @@ export const reducers = {
     const key = phoneme.trim().toLowerCase();
     if (!key || key === "lainnya") return d;
     const prev = d.statistics.phoneme_accuracy[key] ?? { attempts: 0, success: 0 };
+    const nextStats: Statistics = {
+      ...d.statistics,
+      phoneme_accuracy: {
+        ...d.statistics.phoneme_accuracy,
+        [key]: { attempts: prev.attempts + 1, success: prev.success + (success ? 1 : 0) },
+      },
+    };
+    return withSyncedStats(d, nextStats);
+  },
+
+  /** Catat satu segmen durasi napas stabil (detik) ke statistik sesi & breath_segments_seconds. */
+  recordBreath(d: GameData, seconds: number): GameData {
+    if (!Number.isFinite(seconds) || seconds <= 0) return d;
+    const rounded = Math.round(seconds * 10) / 10;
+    if (rounded <= 0) return d;
+
+    const s = d.statistics;
+    const nextTotal = s.breath_total_seconds + rounded;
+    const nextCount = s.breath_sample_count + 1;
+    const nextAvg = Math.round((nextTotal / nextCount) * 10) / 10;
+
+    const nextStats: Statistics = {
+      ...s,
+      max_breath_duration_seconds: Math.max(s.max_breath_duration_seconds, rounded),
+      average_breath_duration_seconds: nextAvg,
+      breath_total_seconds: nextTotal,
+      breath_sample_count: nextCount,
+      breath_segments_seconds: [...s.breath_segments_seconds, rounded],
+    };
+    return withSyncedStats(d, nextStats);
+  },
+
+  /** Catat rintangan berhasil dilewati (+1) dan perbarui skor akhir & high_score. */
+  recordObstacleCleared(d: GameData, newScore: number): GameData {
+    const safeScore = Math.max(0, Math.round(newScore));
+    const nextStats: Statistics = {
+      ...d.statistics,
+      final_score: safeScore,
+      obstacles_cleared: d.statistics.obstacles_cleared + 1,
+    };
     return {
-      ...d,
-      statistics: {
-        ...d.statistics,
-        phoneme_accuracy: {
-          ...d.statistics.phoneme_accuracy,
-          [key]: { attempts: prev.attempts + 1, success: prev.success + (success ? 1 : 0) },
-        },
+      ...withSyncedStats(d, nextStats),
+      user_state: {
+        ...d.user_state,
+        high_score: Math.max(d.user_state.high_score, safeScore),
       },
     };
   },
 
-  /** Catat satu durasi napas stabil (detik). */
-  recordBreath(d: GameData, seconds: number): GameData {
-    if (!Number.isFinite(seconds) || seconds <= 0) return d;
-    const s = d.statistics;
+  /** Perbarui skor akhir, durasi bermain, alasan berhenti, dan high score. */
+  finalizeSession(
+    d: GameData,
+    payload: { score: number; playTimeSeconds: number; endReason: SessionEndReason },
+  ): GameData {
+    const safeScore = Math.max(0, Math.round(payload.score));
+    const safeTime = Math.max(0, Math.round(payload.playTimeSeconds));
+    const nextStats: Statistics = {
+      ...d.statistics,
+      final_score: safeScore,
+      play_time_seconds: Math.max(d.statistics.play_time_seconds, safeTime),
+      total_play_time_seconds: Math.max(d.statistics.total_play_time_seconds, safeTime),
+      end_reason: payload.endReason,
+    };
     return {
-      ...d,
-      statistics: {
-        ...s,
-        max_breath_duration_seconds: Math.max(s.max_breath_duration_seconds, seconds),
-        breath_total_seconds: s.breath_total_seconds + seconds,
-        breath_sample_count: s.breath_sample_count + 1,
+      ...withSyncedStats(d, nextStats),
+      user_state: {
+        ...d.user_state,
+        high_score: Math.max(d.user_state.high_score, safeScore),
       },
     };
   },
 
   addPlayTime(d: GameData, seconds: number): GameData {
     if (!Number.isFinite(seconds) || seconds <= 0) return d;
-    return {
-      ...d,
-      statistics: {
-        ...d.statistics,
-        total_play_time_seconds: d.statistics.total_play_time_seconds + Math.round(seconds),
-      },
+    const nextTime = d.statistics.total_play_time_seconds + Math.round(seconds);
+    const nextStats: Statistics = {
+      ...d.statistics,
+      play_time_seconds: nextTime,
+      total_play_time_seconds: nextTime,
     };
+    return withSyncedStats(d, nextStats);
   },
 
   /** Level global (1-30) selesai -> buka level berikutnya & stage terkait. */
