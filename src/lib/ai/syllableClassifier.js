@@ -46,22 +46,42 @@ export class SyllableClassifier {
     return out;
   }
 
-  // Naikkan volume suara lembut (seperti "ma" dari jarak normal) tanpa memperbesar noise hening
-  static normalizeGain(samples, targetPeak = 0.75, minPeak = 0.035, maxGain = 6.0) {
-    let peak = 0;
+  // Hapus DC offset & naikkan volume suara lembut (seperti "ma" jarak normal) tanpa memperbesar hening
+  static normalizeGain(
+    samples,
+    targetPeak = 0.85,
+    minPeak = 0.015,
+    minRms = 0.005,
+    maxGain = 12.0
+  ) {
+    let mean = 0;
     for (let i = 0; i < samples.length; i++) {
-      const abs = Math.abs(samples[i]);
+      mean += samples[i];
+    }
+    mean /= samples.length;
+
+    const centered = new Float32Array(samples.length);
+    let peak = 0;
+    let sumSq = 0;
+
+    for (let i = 0; i < samples.length; i++) {
+      const v = samples[i] - mean;
+      centered[i] = v;
+      const abs = Math.abs(v);
       if (abs > peak) peak = abs;
+      sumSq += v * v;
     }
 
-    if (peak < minPeak || peak >= targetPeak) return samples;
+    const rms = Math.sqrt(sumSq / samples.length);
+    if (peak < minPeak || rms < minRms || peak >= targetPeak) {
+      return centered;
+    }
 
     const gain = Math.min(targetPeak / peak, maxGain);
-    const out = new Float32Array(samples.length);
-    for (let i = 0; i < samples.length; i++) {
-      out[i] = Math.max(-1, Math.min(1, samples[i] * gain));
+    for (let i = 0; i < centered.length; i++) {
+      centered[i] = Math.max(-1, Math.min(1, centered[i] * gain));
     }
-    return out;
+    return centered;
   }
 
   // Pusatkan suara suku kata tepat di tengah jendela 1 detik (menyamai distribusi training)
@@ -145,10 +165,10 @@ export class SyllableClassifier {
       }
     });
 
-    // Threshold khusus per suku kata (bisa ditimpa dari preprocess_config.json jika ada)
+    // Threshold khusus per suku kata (bisa ditimpa dari preprocess_config.json)
     const defaultClassThresholds = {
       bu: 0.70,
-      ma: 0.50,
+      ma: 0.42,
       pa: 0.72,
       ti: 0.72,
     };
@@ -156,6 +176,25 @@ export class SyllableClassifier {
       ...defaultClassThresholds,
       ...(this.config.class_thresholds || {}),
     };
+
+    // Tie-breaker aman untuk bunyi nasal "ma" yang hanya kalah tipis dari "lainnya"
+    if (bestClass === "lainnya" && typeof probabilities.ma === "number") {
+      const maThreshold = classThresholds.ma ?? 0.42;
+      const maxOtherSpeech = Math.max(
+        probabilities.bu ?? 0,
+        probabilities.pa ?? 0,
+        probabilities.ti ?? 0
+      );
+      if (
+        probabilities.ma >= maThreshold &&
+        probabilities.lainnya <= 0.58 &&
+        probabilities.ma >= maxOtherSpeech * 2.5
+      ) {
+        bestClass = "ma";
+        bestScore = probabilities.ma;
+      }
+    }
+
     const activeThreshold =
       classThresholds[bestClass] ?? this.config.confidence_threshold;
 
