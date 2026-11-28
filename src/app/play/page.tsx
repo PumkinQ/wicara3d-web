@@ -8,6 +8,7 @@ import { VADEngine } from "@/lib/audio/vadEngine.js";
 import { SyllableClassifier } from "@/lib/ai/syllableClassifier.js";
 import { useMicrophoneCapture } from "@/hooks/useMicrophoneCapture";
 import { useGameState } from "@/hooks/useGameState";
+import { useGameAudio } from "@/hooks/useGameAudio";
 import { PlayHUD } from "@/components/ui/PlayHUD";
 import { PhonemePromptModal } from "@/components/ui/PhonemePromptModal";
 import { MouthGuideModal } from "@/components/ui/MouthGuideModal";
@@ -43,6 +44,7 @@ const GameCanvas = dynamic(
 
 const PRE_ROLL_MAX_SAMPLES = 2400; // ~150ms di 16kHz agar konsonan awal tidak terpotong
 const GRACE_PERIOD_MS = 600; // Jeda 600ms setelah berhenti agar sisa napas lari tidak dianggap gagal
+const GRACE_AFTER_GUIDE_MS = 500; // Jeda 500ms setelah modal panduan ditutup agar gema suara contoh tidak bocor ke AI
 
 export default function PlayPage() {
   const router = useRouter();
@@ -79,6 +81,20 @@ export default function PlayPage() {
   const [isMouthGuideOpen, setIsMouthGuideOpen] = useState(false);
   const [aiStatusText, setAiStatusText] = useState<string | null>(null);
   const [gameOverInSession, setGameOverInSession] = useState(false);
+
+  // Audio BGM & SFX (otomatis duck volume ke ~0.08 saat MouthGuideModal terbuka)
+  const {
+    isMuted,
+    toggleMute,
+    stopBgm,
+    stopFailSfx,
+    playClearSfx,
+    playFailSfx,
+    playFinishSfx,
+  } = useGameAudio({
+    enabled: aiReady && calibration !== null && canPlay && lives > 0,
+    isDucked: isMouthGuideOpen,
+  });
 
   // Animasi override karakter (Cheer / Hurt)
   const [animOverride, setAnimOverride] = useState<CharacterAnimation | null>(null);
@@ -221,6 +237,7 @@ export default function PlayPage() {
     recordPhoneme(target, true);
     recordObstacleCleared(nextScore);
     setScore(nextScore);
+    playClearSfx();
 
     triggerCorrectAnswerRef.current?.();
 
@@ -229,7 +246,7 @@ export default function PlayPage() {
     animTimeoutRef.current = setTimeout(() => {
       setAnimOverride(null);
     }, 1500);
-  }, [recordObstacleCleared, recordPhoneme, resetUtteranceBuffer]);
+  }, [playClearSfx, recordObstacleCleared, recordPhoneme, resetUtteranceBuffer]);
 
   // Aksi Jawaban Salah (dari AI maupun Debug Simulator)
   const handleIncorrectAnswer = useCallback(() => {
@@ -240,15 +257,17 @@ export default function PlayPage() {
     recordPhoneme(target, false);
 
     if (curFailCount === 0) {
-      // Kegagalan Pertama: JANGAN kurangi nyawa, buka modal panduan mulut
+      // Kegagalan Pertama: Putar Fail.mp3 (0.5), JANGAN kurangi nyawa, buka panduan mulut
+      playFailSfx(0.5);
       setFailCount(1);
       setIsPromptOpen(false);
       setIsGracePeriod(false);
       setAiStatusText(null);
       setIsMouthGuideOpen(true);
     } else {
-      // Kegagalan Kedua pada rintangan sama: kurangi 1 nyawa, Hurt, & lewati rintangan
+      // Kegagalan Kedua pada rintangan sama: putar Fail.mp3 (0.55), kurangi 1 nyawa, Hurt, & lewati rintangan
       const remainingAfterLoss = Math.max(0, stateRef.current.lives - 1);
+      playFailSfx(0.55);
       loseLife();
 
       setIsPromptOpen(false);
@@ -270,6 +289,7 @@ export default function PlayPage() {
         setGameOverInSession(true);
         flushActiveBreath(performance.now());
         stopMicRef.current();
+        stopBgm();
         const elapsedSec = playStartMsRef.current
           ? (performance.now() - playStartMsRef.current) / 1000
           : 0;
@@ -279,14 +299,15 @@ export default function PlayPage() {
           endReason: "game_over",
         });
 
-        // Arahkan otomatis ke /statistics setelah animasi Hurt singkat selesai
+        // Arahkan otomatis ke /statistics setelah animasi Hurt & Fail.mp3 singkat selesai
         if (gameOverRedirectRef.current) clearTimeout(gameOverRedirectRef.current);
         gameOverRedirectRef.current = setTimeout(() => {
+          playFinishSfx();
           router.push("/statistics");
         }, 1600);
       }
     }
-  }, [finalizeSession, flushActiveBreath, loseLife, recordPhoneme, router, resetUtteranceBuffer]);
+  }, [finalizeSession, flushActiveBreath, loseLife, playFailSfx, playFinishSfx, recordPhoneme, router, resetUtteranceBuffer, stopBgm]);
 
   // Ref stable callbacks untuk audio handler
   const handleCorrectRef = useRef(handleCorrectAnswer);
@@ -460,9 +481,10 @@ export default function PlayPage() {
       if (graceTimeoutRef.current) clearTimeout(graceTimeoutRef.current);
       if (animTimeoutRef.current) clearTimeout(animTimeoutRef.current);
       if (gameOverRedirectRef.current) clearTimeout(gameOverRedirectRef.current);
+      stopBgm();
       stopMic();
     };
-  }, [calibration, storageReady, canPlay, startMic, stopMic]);
+  }, [calibration, storageReady, canPlay, startMic, stopBgm, stopMic]);
 
   // Saat karakter berhenti ~3m di depan rintangan
   const handleReachObstacle = useCallback(
@@ -488,7 +510,7 @@ export default function PlayPage() {
     [flushActiveBreath, resetUtteranceBuffer],
   );
 
-  // Kembali mencoba dari MouthGuideModal (jeda singkat 350ms agar klik tombol tidak terekam AI)
+  // Kembali mencoba dari MouthGuideModal (jeda 500ms agar sisa gema audio panduan tidak bocor ke AI)
   const handleRetryFromGuide = useCallback(() => {
     resetUtteranceBuffer();
     setIsMouthGuideOpen(false);
@@ -500,13 +522,14 @@ export default function PlayPage() {
     graceTimeoutRef.current = setTimeout(() => {
       resetUtteranceBuffer();
       setIsGracePeriod(false);
-    }, 350);
+    }, GRACE_AFTER_GUIDE_MS);
   }, [resetUtteranceBuffer]);
 
   // Tombol Selesai / Berhenti di HUD
   const handleStopSession = useCallback(() => {
     flushActiveBreath(performance.now());
     stopMic();
+    playFinishSfx();
     if (!sessionFinalizedRef.current) {
       sessionFinalizedRef.current = true;
       const elapsedSec = playStartMsRef.current
@@ -519,7 +542,7 @@ export default function PlayPage() {
       });
     }
     router.push("/statistics");
-  }, [finalizeSession, flushActiveBreath, router, stopMic]);
+  }, [finalizeSession, flushActiveBreath, playFinishSfx, router, stopMic]);
 
   // Matikan mic saat lives mencapai 0 (Game Over)
   useEffect(() => {
@@ -642,6 +665,8 @@ export default function PlayPage() {
         liveRms={liveRms}
         vadThreshold={calibration?.threshold ?? 0.025}
         currentBreathSec={currentBreathSec}
+        isMuted={isMuted}
+        onToggleMute={toggleMute}
         onStopSession={handleStopSession}
       />
 
@@ -708,6 +733,7 @@ export default function PlayPage() {
         isOpen={isMouthGuideOpen && lives > 0}
         syllable={activeSyllable}
         onRetry={handleRetryFromGuide}
+        onStopFailSfx={stopFailSfx}
       />
 
       {/* Game Over Modal saat nyawa habis (0) dengan pengalihan otomatis ke /statistics */}
@@ -731,6 +757,13 @@ export default function PlayPage() {
             </div>
             <Link
               href="/statistics"
+              onClick={() => {
+                if (gameOverRedirectRef.current) {
+                  clearTimeout(gameOverRedirectRef.current);
+                  gameOverRedirectRef.current = null;
+                }
+                playFinishSfx();
+              }}
               className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-sky-500 to-cyan-600 hover:brightness-105 text-white font-black text-base shadow-lg flex items-center justify-center gap-2"
             >
               <BarChart3 className="w-5 h-5" />

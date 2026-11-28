@@ -7,6 +7,13 @@ export type TargetSyllable = "BU" | "MA" | "PA" | "TI";
 
 export const TARGET_SYLLABLES_LIST: readonly TargetSyllable[] = ["BU", "MA", "PA", "TI"];
 
+export const VOICE_GUIDE_PATHS: Record<TargetSyllable, string> = {
+  BU: "/sounds/voice_bu.mp3",
+  MA: "/sounds/voice_ma.mp3",
+  PA: "/sounds/voice_pa.mp3",
+  TI: "/sounds/voice_ti.mp3",
+};
+
 export interface SyllableGuideInfo {
   syllable: TargetSyllable;
   label: string;
