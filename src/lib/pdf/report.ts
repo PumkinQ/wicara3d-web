@@ -54,6 +54,13 @@ const formatSessionTimestamp = (iso: string): string => {
   });
 };
 
+const formatLocalIsoDate = (date = new Date()): string => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+};
+
 /**
  * Fallback grafik batang vertikal native jsPDF untuk Durasi Kestabilan Napas per Segmen.
  * Mengembalikan posisi Y akhir agar grafik berikutnya bisa diletakkan tepat di bawahnya.
@@ -65,25 +72,25 @@ function drawNativeBreathChart(
   { startY, margin, pageWidth, pageHeight }: NativeChartLayout,
 ): number {
   const MAX_BARS = 18;
-  const headerHeight = 14;
-  const plotHeight = 38;
-  const footerHeight = 9;
-  const totalHeight = segments.length > 0 ? headerHeight + plotHeight + footerHeight : 24;
+  const headerHeight = 11;
+  const plotHeight = 28;
+  const footerHeight = 7;
+  const totalHeight = segments.length > 0 ? headerHeight + plotHeight + footerHeight : 22;
 
   let y = startY;
-  if (y + totalHeight > pageHeight - 20) {
+  if (y + totalHeight > pageHeight - 16) {
     doc.addPage();
     y = margin;
   }
 
   // Judul grafik
-  doc.setFont("helvetica", "bold").setFontSize(11).setTextColor(30);
+  doc.setFont("helvetica", "bold").setFontSize(10).setTextColor(30);
   doc.text("Grafik Durasi Kestabilan Napas per Segmen", margin, y + 4);
 
   const startIdx = Math.max(0, segments.length - MAX_BARS);
   const visible = segments.slice(startIdx);
 
-  doc.setFont("helvetica", "normal").setFontSize(8).setTextColor(110);
+  doc.setFont("helvetica", "normal").setFontSize(7.5).setTextColor(110);
   const subtitle =
     segments.length === 0
       ? "Belum ada data segmen napas pada sesi ini"
@@ -95,15 +102,23 @@ function drawNativeBreathChart(
   if (visible.length === 0) {
     doc.setDrawColor(203, 213, 225);
     doc.setFillColor(248, 250, 252);
-    doc.rect(margin, y + 12, pageWidth - 2 * margin, 10, "FD");
-    doc.setFont("helvetica", "italic").setFontSize(8.5).setTextColor(100);
+    doc.rect(margin, y + 11, pageWidth - 2 * margin, 9, "FD");
+    doc.setFont("helvetica", "italic").setFontSize(8).setTextColor(100);
     doc.text(
       "Belum ada segmen napas yang tercatat pada sesi permainan ini.",
       pageWidth / 2,
-      y + 18.2,
+      y + 16.8,
       { align: "center" },
     );
-    return y + 24;
+    return y + 22;
+  }
+
+  // Legenda garis rata-rata di baris header kanan agar tidak bertabrakan dengan nilai batang
+  if (averageSeconds > 0) {
+    doc.setFont("helvetica", "bold").setFontSize(7.5).setTextColor(180, 83, 9);
+    doc.text(`--- Rata-rata: ${averageSeconds.toFixed(1)} dtk`, pageWidth - margin, y + 9, {
+      align: "right",
+    });
   }
 
   const yAxisW = 14;
@@ -112,6 +127,11 @@ function drawNativeBreathChart(
   const plotW = Math.max(60, pageWidth - 2 * margin - yAxisW);
   const maxVal = Math.max(1, ...visible, averageSeconds);
   const yMax = Math.ceil(maxVal * 1.15);
+
+  const avgY =
+    averageSeconds > 0 && averageSeconds <= yMax
+      ? plotY + plotHeight - (averageSeconds / yMax) * plotHeight
+      : null;
 
   // Grid horizontal (0%, 50%, 100%)
   const gridLevels = [0, 0.5, 1];
@@ -135,31 +155,31 @@ function drawNativeBreathChart(
     doc.setFillColor(14, 116, 144);
     doc.rect(bx, by, barW, barH, "F");
 
-    // Label durasi di atas batang
+    // Label durasi di atas batang (geser ke atas jika terlalu dekat garis rata-rata)
+    let labelY = Math.max(plotY - 0.5, by - 1.2);
+    if (avgY !== null && Math.abs(labelY - avgY) < 2.2) {
+      labelY = Math.max(plotY - 1, labelY - 1.8);
+    }
     doc.setFont("helvetica", "normal").setFontSize(6.5).setTextColor(30);
-    doc.text(`${sec.toFixed(1)}`, bx + barW / 2, Math.max(plotY - 1, by - 1.2), {
+    doc.text(`${sec.toFixed(1)}`, bx + barW / 2, labelY, {
       align: "center",
     });
 
     // Label nomor segmen di bawah sumbu X
     doc.setFont("helvetica", "normal").setFontSize(6.5).setTextColor(100);
-    doc.text(`#${startIdx + idx + 1}`, bx + barW / 2, plotY + plotHeight + 4, {
+    doc.text(`#${startIdx + idx + 1}`, bx + barW / 2, plotY + plotHeight + 3.8, {
       align: "center",
     });
   });
 
-  // Garis referensi rata-rata durasi napas
-  if (averageSeconds > 0 && averageSeconds <= yMax) {
-    const avgY = plotY + plotHeight - (averageSeconds / yMax) * plotHeight;
+  // Garis referensi rata-rata durasi napas (garis putus-putus amber tipis)
+  if (avgY !== null) {
     doc.setDrawColor(217, 119, 6);
+    doc.setLineDashPattern([2, 1.5], 0);
+    doc.setLineWidth(0.35);
     doc.line(plotX, avgY, plotX + plotW, avgY);
-    doc.setFont("helvetica", "bold").setFontSize(7).setTextColor(180, 83, 9);
-    doc.text(
-      `Rata-rata: ${averageSeconds.toFixed(1)} dtk`,
-      plotX + plotW,
-      Math.max(plotY + 3, avgY - 1.2),
-      { align: "right" },
-    );
+    doc.setLineDashPattern([], 0);
+    doc.setLineWidth(0.2);
   }
 
   // Garis dasar sumbu X
@@ -179,23 +199,23 @@ function drawNativeAccuracyChart(
 ): number {
   if (items.length === 0) return startY;
 
-  const rowHeight = 9;
-  const barHeight = 5;
-  const headerHeight = 14;
-  const axisHeight = 7;
+  const headerHeight = 11;
+  const rowHeight = 7.2;
+  const barHeight = 4.2;
+  const axisHeight = 6;
   const totalHeight = headerHeight + items.length * rowHeight + axisHeight;
 
   let y = startY;
-  if (y + totalHeight > pageHeight - 20) {
+  if (y + totalHeight > pageHeight - 16) {
     doc.addPage();
     y = margin;
   }
 
   // Judul grafik
-  doc.setFont("helvetica", "bold").setFontSize(11).setTextColor(30);
+  doc.setFont("helvetica", "bold").setFontSize(10).setTextColor(30);
   doc.text("Grafik Akurasi Pelafalan per Suku Kata", margin, y + 4);
-  doc.setFont("helvetica", "normal").setFontSize(8).setTextColor(110);
-  doc.text("Urutan dari akurasi terendah (prioritas latihan) ke tertinggi", margin, y + 9);
+  doc.setFont("helvetica", "normal").setFontSize(7.5).setTextColor(110);
+  doc.text("Urutan dari akurasi terendah (prioritas latihan) ke tertinggi", margin, y + 8.5);
 
   const labelColW = 16;
   const valueColW = 34;
@@ -206,15 +226,15 @@ function drawNativeAccuracyChart(
 
   for (const item of items) {
     // Label suku kata
-    doc.setFont("helvetica", "bold").setFontSize(9).setTextColor(30);
-    doc.text(item.label, margin, rowY + 3.8);
+    doc.setFont("helvetica", "bold").setFontSize(8.5).setTextColor(30);
+    doc.text(item.label, margin, rowY + 3.2);
 
     // Track bar (100%)
     doc.setFillColor(229, 231, 235);
     doc.rect(barX, rowY, barMaxW, barHeight, "F");
 
     // Filled bar sesuai persentase akurasi
-    if (item.accuracy > 0) {
+    if (item.attempts > 0 && item.accuracy > 0) {
       const fillColor: [number, number, number] =
         item.accuracy >= 80
           ? [15, 118, 110]
@@ -225,14 +245,19 @@ function drawNativeAccuracyChart(
       doc.rect(barX, rowY, (barMaxW * item.accuracy) / 100, barHeight, "F");
     }
 
-    // Nilai akurasi & jumlah percobaan
-    doc.setFont("helvetica", "normal").setFontSize(8.5).setTextColor(55);
-    doc.text(
-      `${item.accuracy}% (${item.success}/${item.attempts})`,
-      pageWidth - margin,
-      rowY + 3.8,
-      { align: "right" },
-    );
+    // Nilai akurasi & jumlah percobaan (atau "Belum diuji" jika belum ada percobaan)
+    if (item.attempts === 0) {
+      doc.setFont("helvetica", "normal").setFontSize(8).setTextColor(120);
+      doc.text("Belum diuji", pageWidth - margin, rowY + 3.2, { align: "right" });
+    } else {
+      doc.setFont("helvetica", "normal").setFontSize(8).setTextColor(55);
+      doc.text(
+        `${item.accuracy}% (${item.success}/${item.attempts})`,
+        pageWidth - margin,
+        rowY + 3.2,
+        { align: "right" },
+      );
+    }
 
     rowY += rowHeight;
   }
@@ -240,10 +265,10 @@ function drawNativeAccuracyChart(
   // Skala horizontal 0% - 50% - 100%
   doc.setDrawColor(203, 213, 225);
   doc.line(barX, rowY, barX + barMaxW, rowY);
-  doc.setFont("helvetica", "normal").setFontSize(7.5).setTextColor(120);
-  doc.text("0%", barX, rowY + 4);
-  doc.text("50%", barX + barMaxW / 2, rowY + 4, { align: "center" });
-  doc.text("100%", barX + barMaxW, rowY + 4, { align: "right" });
+  doc.setFont("helvetica", "normal").setFontSize(7).setTextColor(120);
+  doc.text("0%", barX, rowY + 3.8);
+  doc.text("50%", barX + barMaxW / 2, rowY + 3.8, { align: "center" });
+  doc.text("100%", barX + barMaxW, rowY + 3.8, { align: "right" });
 
   return rowY + axisHeight;
 }
@@ -265,30 +290,44 @@ export async function generateClinicalReport(
   const THEME: [number, number, number] = [15, 118, 110];
 
   const summary = getStatisticsSummary(data);
+  const session = data.current_session_statistics ?? data.statistics;
+  const rawPlayTimeSeconds = Number.isFinite(session.play_time_seconds)
+    ? session.play_time_seconds
+    : 0;
+  const playTimeDisplay =
+    rawPlayTimeSeconds <= 0 &&
+    summary.endReason === "in_progress" &&
+    summary.breathSegmentsSeconds.length > 0
+      ? "Belum tercatat (sesi belum selesai)"
+      : summary.totalPlayTimeFormatted;
 
-  // Header
+  // Header kompak (22mm)
   doc.setFillColor(...THEME);
-  doc.rect(0, 0, W, 28, "F");
+  doc.rect(0, 0, W, 22, "F");
   doc.setTextColor(255);
-  doc.setFont("helvetica", "bold").setFontSize(16);
-  doc.text("LAPORAN TERAPI WICARA & PERNAPASAN", M, 13);
-  doc.setFont("helvetica", "normal").setFontSize(10);
-  doc.text("Wicara3D - Laporan Klinis Sesi Permainan Terakhir (Infinity Run)", M, 20);
+  doc.setFont("helvetica", "bold").setFontSize(14.5);
+  doc.text("LAPORAN TERAPI WICARA & PERNAPASAN", M, 10.5);
+  doc.setFont("helvetica", "normal").setFontSize(9);
+  doc.text("Wicara3D - Laporan Klinis Sesi Permainan Terakhir (Infinity Run)", M, 16.5);
 
-  // Identitas & Metadata Sesi
-  doc.setTextColor(30).setFontSize(9.5);
-  doc.text(`Nama Pasien       : ${patientName?.trim() || "-"}`, M, 36);
+  // Identitas & Metadata Sesi (2 kolom x 2 baris)
+  const rightColX = W / 2 + 4;
+  doc.setTextColor(30).setFontSize(9);
+  doc.text(`Nama Pasien : ${patientName?.trim() || "-"}`, M, 29);
+  doc.text(`Waktu Sesi : ${formatSessionTimestamp(summary.sessionId)}`, M, 34);
   doc.text(
-    `Tanggal Cetak     : ${new Date().toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" })}`,
-    M,
-    41.5,
+    `Tanggal Cetak : ${new Date().toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" })}`,
+    rightColX,
+    29,
   );
-  doc.text(`Waktu Sesi        : ${formatSessionTimestamp(summary.sessionId)}`, M, 47);
-  doc.text(`Status Akhir Sesi : ${formatEndReason(summary.endReason)}`, M, 52.5);
+  doc.text(`Status Akhir Sesi : ${formatEndReason(summary.endReason)}`, rightColX, 34);
+
+  const compactTableStyles = { fontSize: 8.5, cellPadding: 1.8 };
+  const compactHeadStyles = { fillColor: THEME, fontSize: 8.5, cellPadding: 2 };
 
   // Ringkasan Sesi (v1.2 Infinity Run)
   autoTable(doc, {
-    startY: 58,
+    startY: 39,
     head: [["Ringkasan Sesi", "Nilai"]],
     body: [
       ["Skor Akhir Sesi", `${summary.finalScore} PTS (Rekor Tertinggi: ${summary.highScore} PTS)`],
@@ -297,7 +336,7 @@ export async function generateClinicalReport(
         "Tema Lingkungan & Intensitas",
         `${formatSeasonLabel(summary.season)} (Intensitas Lv ${summary.intensityLevel})`,
       ],
-      ["Total Waktu Bermain Sesi", summary.totalPlayTimeFormatted],
+      ["Total Waktu Bermain Sesi", playTimeDisplay],
       ["Durasi Napas Maksimal", `${summary.maxBreathSeconds.toFixed(1)} detik`],
       [
         "Rata-rata Durasi Napas",
@@ -305,14 +344,15 @@ export async function generateClinicalReport(
       ],
     ],
     theme: "grid",
-    headStyles: { fillColor: THEME },
+    styles: compactTableStyles,
+    headStyles: compactHeadStyles,
     columnStyles: { 0: { cellWidth: 72 } },
   });
 
-  // Tabel Akurasi per Suku Kata (terendah dulu = prioritas terapi)
+  // Tabel Akurasi per Suku Kata (teruji dulu, lalu akurasi terendah = prioritas terapi)
   const hasAnyAttempt = summary.phonemeChartData.some((item) => item.attempts > 0);
   autoTable(doc, {
-    startY: lastY() + 8,
+    startY: lastY() + 5,
     head: [["Suku Kata", "Percobaan", "Berhasil", "Akurasi", "Penilaian"]],
     body: hasAnyAttempt
       ? summary.phonemeChartData.map((r) => [
@@ -324,7 +364,8 @@ export async function generateClinicalReport(
         ])
       : [[{ content: "Belum ada data pelafalan pada sesi ini.", colSpan: 5, styles: { halign: "center" } }]],
     theme: "grid",
-    headStyles: { fillColor: THEME },
+    styles: compactTableStyles,
+    headStyles: compactHeadStyles,
   });
 
   // Grafik: coba tangkap DOM via html2canvas; jika gagal (mis. warna oklch() Tailwind v4)
@@ -337,8 +378,8 @@ export async function generateClinicalReport(
       if (canvas.width > 0 && canvas.height > 0) {
         const w = W - 2 * M;
         const h = (canvas.height * w) / canvas.width;
-        let y = lastY() + 8;
-        if (y + h > H - 20) {
+        let y = lastY() + 6;
+        if (y + h > H - 16) {
           doc.addPage();
           y = M;
         }
@@ -356,7 +397,7 @@ export async function generateClinicalReport(
       summary.breathSegmentsSeconds,
       summary.averageBreathSeconds,
       {
-        startY: lastY() + 10,
+        startY: lastY() + 6,
         margin: M,
         pageWidth: W,
         pageHeight: H,
@@ -364,7 +405,7 @@ export async function generateClinicalReport(
     );
 
     drawNativeAccuracyChart(doc, summary.phonemeChartData, {
-      startY: breathEndY + 8,
+      startY: breathEndY + 5,
       margin: M,
       pageWidth: W,
       pageHeight: H,
@@ -384,5 +425,5 @@ export async function generateClinicalReport(
     doc.text(`Halaman ${i}/${pages}`, W - M, H - 10, { align: "right" });
   }
 
-  doc.save(`laporan-wicara3d-${new Date().toISOString().slice(0, 10)}.pdf`);
+  doc.save(`laporan-wicara3d-${formatLocalIsoDate()}.pdf`);
 }

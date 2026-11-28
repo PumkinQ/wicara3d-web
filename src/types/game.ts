@@ -18,6 +18,7 @@ export interface SyllablePredictionResult {
   predictedClass: ClassifiedSyllable;
   confidence: number;
   passedThreshold: boolean;
+  thresholdUsed?: number;
   probabilities: Record<ClassifiedSyllable, number>;
   latencyMs: number;
 }

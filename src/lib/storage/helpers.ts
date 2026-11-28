@@ -125,6 +125,7 @@ export function getStatisticsSummary(data: GameData): StatisticsSummary {
     })
     .sort(
       (a, b) =>
+        (a.attempts === 0 ? 1 : 0) - (b.attempts === 0 ? 1 : 0) ||
         a.accuracy - b.accuracy ||
         b.attempts - a.attempts ||
         a.phoneme.localeCompare(b.phoneme),
