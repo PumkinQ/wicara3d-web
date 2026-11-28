@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { Heart, Mic, Sparkles, Square, Zap } from "lucide-react";
+import { Heart, Mic, Sparkles, Square, Volume2, VolumeX, Zap } from "lucide-react";
 import type { Season } from "@/types/gameplay";
 
 export interface VadMeterSnapshot {
@@ -22,6 +22,8 @@ export interface GameplayHUDProps {
   currentBreathSec?: number;
   /** Ref berkecepatan tinggi agar bar volume & durasi napas update 60fps tanpa re-render parent. */
   meterDataRef?: React.RefObject<VadMeterSnapshot>;
+  isMuted?: boolean;
+  onToggleMute?: () => void;
   onStopSession: () => void;
 }
 
@@ -184,6 +186,8 @@ export function GameplayHUD({
   vadThreshold = 0.025,
   currentBreathSec = 0,
   meterDataRef,
+  isMuted = false,
+  onToggleMute,
   onStopSession,
 }: GameplayHUDProps) {
   const currentSeason = SEASON_LABELS[season];
@@ -192,15 +196,33 @@ export function GameplayHUD({
     <div className="pointer-events-none absolute inset-0 flex flex-col justify-between p-4 sm:p-6 select-none z-20">
       {/* Top Header Bar */}
       <header className="flex items-center justify-between w-full max-w-5xl mx-auto gap-2">
-        <button
-          type="button"
-          onClick={onStopSession}
-          className="pointer-events-auto flex items-center gap-2 px-3 sm:px-4 py-2 rounded-2xl bg-white/90 hover:bg-rose-50 text-rose-700 font-extrabold shadow-lg border-2 border-rose-200 transition-all hover:scale-105 active:scale-95 text-xs sm:text-sm"
-        >
-          <Square className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-rose-600 text-rose-600" />
-          <span className="sm:hidden">Selesai</span>
-          <span className="hidden sm:inline">Berhenti / Selesai</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onStopSession}
+            className="pointer-events-auto flex items-center gap-2 px-3 sm:px-4 py-2 rounded-2xl bg-white/90 hover:bg-rose-50 text-rose-700 font-extrabold shadow-lg border-2 border-rose-200 transition-all hover:scale-105 active:scale-95 text-xs sm:text-sm"
+          >
+            <Square className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-rose-600 text-rose-600" />
+            <span className="sm:hidden">Selesai</span>
+            <span className="hidden sm:inline">Berhenti / Selesai</span>
+          </button>
+
+          {onToggleMute && (
+            <button
+              type="button"
+              onClick={onToggleMute}
+              aria-label={isMuted ? "Aktifkan suara game" : "Bisukan suara game"}
+              title={isMuted ? "Aktifkan suara game" : "Bisukan suara game"}
+              className="pointer-events-auto p-2 rounded-2xl bg-white/90 hover:bg-sky-50 text-sky-800 shadow-lg border-2 border-sky-200 transition-all hover:scale-105 active:scale-95"
+            >
+              {isMuted ? (
+                <VolumeX className="w-4 h-4 sm:w-5 sm:h-5 text-rose-500" />
+              ) : (
+                <Volume2 className="w-4 h-4 sm:w-5 sm:h-5 text-sky-600" />
+              )}
+            </button>
+          )}
+        </div>
 
         {/* Center: Logo, Season, & Intensity Level */}
         <div className="flex items-center gap-2">

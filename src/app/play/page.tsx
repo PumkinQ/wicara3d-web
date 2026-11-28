@@ -8,12 +8,8 @@ import { VADEngine } from "@/lib/audio/vadEngine.js";
 import { SyllableClassifier } from "@/lib/ai/syllableClassifier.js";
 import { useMicrophoneCapture } from "@/hooks/useMicrophoneCapture";
 import { useGameState } from "@/hooks/useGameState";
-<<<<<<< HEAD
 import { useGameAudio } from "@/hooks/useGameAudio";
-import { PlayHUD } from "@/components/ui/PlayHUD";
-=======
 import { GameplayHUD, type VadMeterSnapshot } from "@/components/ui/GameplayHUD";
->>>>>>> 5e27c30dae556e0ab43a5e757de2bf6ec380af5b
 import { PhonemePromptModal } from "@/components/ui/PhonemePromptModal";
 import { MouthGuideModal } from "@/components/ui/MouthGuideModal";
 import type { CharacterAnimation } from "@/components/3d/Character";
@@ -48,17 +44,13 @@ const InfinityRunCanvas = dynamic(
 );
 
 const PRE_ROLL_MAX_SAMPLES = 2400; // ~150ms di 16kHz agar konsonan awal tidak terpotong
-<<<<<<< HEAD
-const GRACE_PERIOD_MS = 600; // Jeda 600ms setelah berhenti agar sisa napas lari tidak dianggap gagal
-const GRACE_AFTER_GUIDE_MS = 500; // Jeda 500ms setelah modal panduan ditutup agar gema suara contoh tidak bocor ke AI
-=======
 const GRACE_PERIOD_MS = 600; // Jeda 600ms setelah berhenti agar sisa napas lari tidak langsung dinilai
+const GRACE_AFTER_GUIDE_MS = 500; // Jeda 500ms setelah modal panduan ditutup agar gema suara contoh tidak bocor ke AI
 
 interface QueuedAudioFrame {
   samples: Float32Array;
   nowMs: number;
 }
->>>>>>> 5e27c30dae556e0ab43a5e757de2bf6ec380af5b
 
 export default function PlayPage() {
   const router = useRouter();
@@ -256,23 +248,15 @@ export default function PlayPage() {
     recordPhoneme(target, false);
 
     if (curFailCount === 0) {
-<<<<<<< HEAD
-      // Kegagalan Pertama: Putar Fail.mp3 (0.5), JANGAN kurangi nyawa, buka panduan mulut
+      // Kegagalan Pertama: Putar Fail.mp3 (0.5), tampilkan MouthGuideModal, nyawa belum berkurang
       playFailSfx(0.5);
-=======
-      // Kegagalan Pertama: tampilkan MouthGuideModal, nyawa belum berkurang
->>>>>>> 5e27c30dae556e0ab43a5e757de2bf6ec380af5b
       setFailCount(1);
       setIsPromptOpen(false);
       setIsGracePeriod(false);
       setAiStatusText(null);
       setIsMouthGuideOpen(true);
     } else {
-<<<<<<< HEAD
-      // Kegagalan Kedua pada rintangan sama: putar Fail.mp3 (0.55), kurangi 1 nyawa, Hurt, & lewati rintangan
-=======
-      // Kegagalan Kedua setelah panduan: kurangi 1 nyawa & mulai cooldown jika sebelumnya penuh
->>>>>>> 5e27c30dae556e0ab43a5e757de2bf6ec380af5b
+      // Kegagalan Kedua setelah panduan: putar Fail.mp3 (0.55), kurangi 1 nyawa, Hurt, & lewati rintangan
       const remainingAfterLoss = Math.max(0, stateRef.current.lives - 1);
       playFailSfx(0.55);
       loseLife();
@@ -306,10 +290,7 @@ export default function PlayPage() {
           endReason: "game_over",
         });
 
-<<<<<<< HEAD
         // Arahkan otomatis ke /statistics setelah animasi Hurt & Fail.mp3 singkat selesai
-=======
->>>>>>> 5e27c30dae556e0ab43a5e757de2bf6ec380af5b
         if (gameOverRedirectRef.current) clearTimeout(gameOverRedirectRef.current);
         gameOverRedirectRef.current = setTimeout(() => {
           playFinishSfx();
@@ -317,10 +298,17 @@ export default function PlayPage() {
         }, 1600);
       }
     }
-<<<<<<< HEAD
-  }, [finalizeSession, flushActiveBreath, loseLife, playFailSfx, playFinishSfx, recordPhoneme, router, resetUtteranceBuffer, stopBgm]);
-=======
-  }, [finalizeSession, flushActiveBreath, loseLife, recordPhoneme, resetUtteranceBuffer, router]);
+  }, [
+    finalizeSession,
+    flushActiveBreath,
+    loseLife,
+    playFailSfx,
+    playFinishSfx,
+    recordPhoneme,
+    resetUtteranceBuffer,
+    router,
+    stopBgm,
+  ]);
 
   // Antrikan frame 16kHz dari AudioWorklet untuk diproses di loop requestAnimationFrame
   const handleAudioFrame = useCallback((samples16k: Float32Array, nowMs: number) => {
@@ -369,7 +357,6 @@ export default function PlayPage() {
     activeSyllable,
     failCount,
   ]);
->>>>>>> 5e27c30dae556e0ab43a5e757de2bf6ec380af5b
 
   const handleCorrectRef = useRef(handleCorrectAnswer);
   const handleIncorrectRef = useRef(handleIncorrectAnswer);
@@ -580,11 +567,7 @@ export default function PlayPage() {
     [flushActiveBreath, resetUtteranceBuffer],
   );
 
-<<<<<<< HEAD
   // Kembali mencoba dari MouthGuideModal (jeda 500ms agar sisa gema audio panduan tidak bocor ke AI)
-=======
-  // Kembali mencoba dari MouthGuideModal (jeda 350ms agar klik tombol tidak terekam AI)
->>>>>>> 5e27c30dae556e0ab43a5e757de2bf6ec380af5b
   const handleRetryFromGuide = useCallback(() => {
     resetUtteranceBuffer();
     setIsMouthGuideOpen(false);
@@ -743,13 +726,9 @@ export default function PlayPage() {
         intensityLevel={intensityLevel}
         hideControls={isMouthGuideOpen || isPromptOpen || lives === 0 || isLoadingEngines}
         vadThreshold={calibration?.threshold ?? 0.025}
-<<<<<<< HEAD
-        currentBreathSec={currentBreathSec}
+        meterDataRef={meterDataRef}
         isMuted={isMuted}
         onToggleMute={toggleMute}
-=======
-        meterDataRef={meterDataRef}
->>>>>>> 5e27c30dae556e0ab43a5e757de2bf6ec380af5b
         onStopSession={handleStopSession}
       />
 
