@@ -6,6 +6,8 @@ export type Season = "cerah" | "hujan" | "salju";
 export type TargetSyllable = "BU" | "MA" | "PA" | "TI";
 
 export const TARGET_SYLLABLES_LIST: readonly TargetSyllable[] = ["BU", "MA", "PA", "TI"];
+export const POINTS_PER_OBSTACLE = 50;
+export const INTENSITY_STEP_SCORE = 500;
 
 export const VOICE_GUIDE_PATHS: Record<TargetSyllable, string> = {
   BU: "/sounds/voice_bu.mp3",
@@ -87,5 +89,22 @@ export function getObstacleSpawnDistance(score: number): number {
       return 28; // Cepat & rapat
     default:
       return 22; // Intensitas tinggi (>= 1500)
+  }
+}
+
+/**
+ * Kecepatan lintasan meningkat bertahap setiap kelipatan 500 poin (m/s)
+ */
+export function getTrackSpeed(score: number): number {
+  const level = getIntensityLevel(score);
+  switch (level) {
+    case 1:
+      return 10;
+    case 2:
+      return 11.5;
+    case 3:
+      return 13;
+    default:
+      return 14.5;
   }
 }

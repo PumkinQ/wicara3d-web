@@ -41,6 +41,11 @@ export function ObstacleSpawner({
 }: ObstacleSpawnerProps) {
   const obstacleGroupRef = useRef<THREE.Group>(null);
   const nextIdRef = useRef(1);
+  const scoreRef = useRef(score);
+
+  useEffect(() => {
+    scoreRef.current = score;
+  }, [score]);
 
   // Active obstacle state
   const [obstacle, setObstacle] = useState<ActiveObstacle | null>(null);
@@ -55,7 +60,7 @@ export function ObstacleSpawner({
   const spawnNewObstacle = useCallback((customZ?: number) => {
     const randomIdx = Math.floor(Math.random() * TARGET_SYLLABLES_LIST.length);
     const syllable = TARGET_SYLLABLES_LIST[randomIdx];
-    const spawnZ = customZ ?? -getObstacleSpawnDistance(score);
+    const spawnZ = customZ ?? -getObstacleSpawnDistance(scoreRef.current);
 
     const newObstacle: ActiveObstacle = {
       id: nextIdRef.current++,
@@ -71,9 +76,9 @@ export function ObstacleSpawner({
     if (obstacleGroupRef.current) {
       obstacleGroupRef.current.position.z = spawnZ;
     }
-  }, [score]);
+  }, []);
 
-  // Initial spawn on mount
+  // Initial spawn on mount only (do not re-spawn when score updates during destruction)
   useEffect(() => {
     spawnNewObstacle();
   }, [spawnNewObstacle]);

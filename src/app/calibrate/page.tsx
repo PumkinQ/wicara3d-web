@@ -4,14 +4,18 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { VADEngine } from "@/lib/audio/vadEngine.js";
+import { useGameState } from "@/hooks/useGameState";
 import { useMicrophoneCapture } from "@/hooks/useMicrophoneCapture";
 import {
   CALIBRATION_STORAGE_KEY,
-  type CalibrationSessionData,
+  type CalibrationData,
 } from "@/types/game";
 import {
+  AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  ChevronDown,
+  Clock,
   Mic,
   MicOff,
   Play,
@@ -31,6 +35,7 @@ const STEP_DURATION_MS = 3000;
 
 export default function CalibratePage() {
   const router = useRouter();
+  const { ready: stateReady, canPlay, cooldownLabel } = useGameState();
 
   const [phase, setPhase] = useState<CalibrationPhase>("intro");
   const [countdownSec, setCountdownSec] = useState<number>(3);
@@ -39,23 +44,25 @@ export default function CalibratePage() {
   const [liveZcr, setLiveZcr] = useState<number>(0);
   const [measuredThreshold, setMeasuredThreshold] = useState<number>(0.025);
   const [calibrationResult, setCalibrationResult] =
-    useState<CalibrationSessionData | null>(null);
+    useState<CalibrationData | null>(null);
   const [vocalWarning, setVocalWarning] = useState<string | null>(null);
+  const [showSensorInfo, setShowSensorInfo] = useState(false);
 
   const vadRef = useRef<VADEngine | null>(null);
   const phaseRef = useRef<CalibrationPhase>("intro");
   const vocalSamplesRef = useRef<number[]>([]);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const readyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     phaseRef.current = phase;
   }, [phase]);
 
-  // Inisialisasi VADEngine di client-side
   useEffect(() => {
     vadRef.current = new VADEngine({ sampleRate: 16000 });
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
+      if (readyTimeoutRef.current) clearTimeout(readyTimeoutRef.current);
     };
   }, []);
 
@@ -88,9 +95,12 @@ export default function CalibratePage() {
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
+    if (readyTimeoutRef.current) {
+      clearTimeout(readyTimeoutRef.current);
+      readyTimeoutRef.current = null;
+    }
   }, []);
 
-  // Step 2: Mengukur baseline loudness vokal selama 3 detik
   const startStep2Vocal = useCallback(() => {
     const vad = vadRef.current;
     if (!vad) return;
@@ -119,7 +129,6 @@ export default function CalibratePage() {
           sorted.length > 0 ? sorted[Math.floor(sorted.length * 0.75)] : 0;
 
         const noiseFloor = vad.noiseFloor;
-        // Jika suara user terdengar jelas di atas noiseFloor, sesuaikan threshold bila perlu
         let finalThreshold = vad.threshold;
         if (p75Vocal > noiseFloor * 1.4 && p75Vocal < finalThreshold) {
           finalThreshold = Math.max(noiseFloor * 1.8, (noiseFloor + p75Vocal) * 0.52);
@@ -127,11 +136,11 @@ export default function CalibratePage() {
 
         if (p75Vocal <= noiseFloor * 1.15) {
           setVocalWarning(
-            "Suara vokal terdengar sangat pelan atau hampir sama dengan suara ruangan. Disarankan ulangi agar deteksi berlari lebih akurat.",
+            "Suara terdengar masih terlalu pelan atau menyatu dengan suara ruangan. Disarankan tekan Ulangi agar langkah lari lebih responsif.",
           );
         }
 
-        const result: CalibrationSessionData = {
+        const result: CalibrationData = {
           noiseFloor: Number(noiseFloor.toFixed(5)),
           threshold: Number(finalThreshold.toFixed(5)),
           baselineLoudness: Number(Math.max(p75Vocal, finalThreshold).toFixed(5)),
@@ -153,7 +162,6 @@ export default function CalibratePage() {
     }, 50);
   }, [clearStepTimer, sampleRate]);
 
-  // Step 1: Mengukur noise floor ruangan dalam kondisi diam selama 3 detik
   const startStep1Silence = useCallback(() => {
     const vad = vadRef.current;
     if (!vad) return;
@@ -161,6 +169,7 @@ export default function CalibratePage() {
     clearStepTimer();
     setVocalWarning(null);
     setCalibrationResult(null);
+    setMeasuredThreshold(0.025);
     vad.startCalibration();
     setPhase("step1_silence");
     phaseRef.current = "step1_silence";
@@ -181,11 +190,11 @@ export default function CalibratePage() {
         if (typeof cal.threshold === "number") {
           setMeasuredThreshold(cal.threshold);
         }
-        // Lanjut otomatis ke Step 2 dengan jeda singkat siap-siap (1.2 detik) atau langsung Step 2
         setPhase("step2_ready");
         phaseRef.current = "step2_ready";
         setProgressPct(0);
-        setTimeout(() => {
+        readyTimeoutRef.current = setTimeout(() => {
+          readyTimeoutRef.current = null;
           if (phaseRef.current === "step2_ready") {
             startStep2Vocal();
           }
@@ -207,67 +216,106 @@ export default function CalibratePage() {
     router.push("/play");
   };
 
-  // Konversi RMS ke persentase visual meter (skala non-linear agar gerakan meter halus)
   const meterPercent = Math.min(100, Math.round(Math.sqrt(liveRms) * 240));
   const thresholdPercent = Math.min(
     95,
     Math.round(Math.sqrt(measuredThreshold) * 240),
   );
+  const isOverThreshold =
+    (phase === "step2_vocal" || phase === "complete") &&
+    meterPercent >= thresholdPercent;
+
+  const waveScale = 1 + (meterPercent / 100) * 0.65;
+  const outerWaveScale = 1 + (meterPercent / 100) * 1.1;
 
   return (
-    <main className="min-h-screen w-full bg-gradient-to-b from-[#87e8ff] via-[#bdf2ff] to-[#e9fbff] flex flex-col items-center justify-between p-4 sm:p-6 select-none">
-      {/* Header Navigation */}
-      <header className="w-full max-w-2xl flex items-center justify-between">
+    <main className="relative min-h-screen w-full bg-[#F6F3EB] text-[#1C1917] flex flex-col items-center justify-between p-4 sm:p-8 select-none overflow-hidden">
+      {/* Pencahayaan radial atmosferik hangat */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 -z-10 bg-[radial-gradient(ellipse_at_top,#E0F2FE_0%,transparent_55%),radial-gradient(ellipse_at_bottom_right,#FDE68A_0%,transparent_50%)] opacity-60"
+      />
+
+      {/* Header */}
+      <header className="w-full max-w-2xl flex items-center justify-between gap-3">
         <Link
           href="/"
           onClick={() => stopMic()}
-          className="flex items-center gap-2 px-4 py-2 rounded-2xl bg-white/90 hover:bg-white text-sky-900 font-bold shadow-md border-2 border-sky-200 transition-all hover:scale-105 active:scale-95"
+          className="flex items-center gap-2 px-4 py-2 rounded-2xl bg-[#FFFDF9]/85 hover:bg-[#FFFDF9] backdrop-blur-md text-[#1C1917] font-bold text-sm border border-white/60 shadow-[0_8px_20px_rgba(28,25,23,0.08)] hover:scale-[1.02] active:scale-[0.98] transition-all"
         >
-          <ArrowLeft className="w-5 h-5 text-sky-600" />
+          <ArrowLeft className="w-4 h-4 text-[#059669]" />
           <span>Menu Utama</span>
         </Link>
 
-        <div className="px-4 py-2 rounded-2xl bg-white/90 shadow-md border-2 border-amber-300 font-black text-sky-900 tracking-wide">
-          WICARA<span className="text-amber-500">3D</span>
-        </div>
+        <span className="font-[family-name:var(--font-fredoka)] font-bold text-xl sm:text-2xl tracking-tight text-[#1C1917]">
+          WICARA<span className="text-[#0284C7]">3D</span>
+        </span>
       </header>
 
-      {/* Main Calibration Card */}
-      <section className="w-full max-w-xl my-6 bg-white/95 rounded-3xl p-6 sm:p-8 shadow-2xl border-4 border-sky-200 flex flex-col gap-6">
-        <div className="flex flex-col items-center text-center gap-2">
-          <div className="w-16 h-16 rounded-2xl bg-sky-100 border-2 border-sky-300 flex items-center justify-center shadow-inner">
-            {micStatus === "denied" || micStatus === "error" ? (
-              <MicOff className="w-8 h-8 text-rose-500" />
-            ) : (
-              <Mic
-                className={`w-8 h-8 ${
-                  phase === "step2_vocal"
-                    ? "text-emerald-600 animate-pulse"
-                    : "text-sky-600"
-                }`}
-              />
-            )}
+      {/* Main Cozy Glass Calibration Card */}
+      <section className="w-full max-w-xl my-6 bg-[#FFFDF9]/85 backdrop-blur-md border border-white/60 shadow-[0_20px_50px_rgba(28,25,23,0.12)] rounded-[28px] p-6 sm:p-8 flex flex-col gap-5">
+        {/* Organic Audio Visualizer Orb */}
+        <div className="flex flex-col items-center text-center gap-3">
+          <div className="relative w-28 h-28 flex items-center justify-center">
+            <div
+              className={`absolute inset-2 rounded-full transition-transform duration-75 ${
+                phase === "step1_silence"
+                  ? "bg-amber-400/20"
+                  : isOverThreshold
+                    ? "bg-emerald-400/25"
+                    : "bg-sky-400/20"
+              }`}
+              style={{ transform: `scale(${outerWaveScale})` }}
+            />
+            <div
+              className={`absolute inset-4 rounded-full transition-transform duration-75 ${
+                phase === "step1_silence"
+                  ? "bg-amber-400/35"
+                  : isOverThreshold
+                    ? "bg-emerald-400/40"
+                    : "bg-sky-400/30"
+              }`}
+              style={{ transform: `scale(${waveScale})` }}
+            />
+            <div
+              className={`relative z-10 w-16 h-16 rounded-full border border-white/80 shadow-md flex items-center justify-center transition-colors ${
+                micStatus === "denied" || micStatus === "error"
+                  ? "bg-rose-50"
+                  : phase === "step2_vocal"
+                    ? "bg-gradient-to-b from-[#34D399] to-[#059669] text-white"
+                    : "bg-white text-[#0284C7]"
+              }`}
+            >
+              {micStatus === "denied" || micStatus === "error" ? (
+                <MicOff className="w-7 h-7 text-rose-500" />
+              ) : (
+                <Mic className="w-7 h-7" />
+              )}
+            </div>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-black text-sky-950">
-            Kalibrasi Suara & Mikrofon
-          </h1>
-          <p className="text-sm text-sky-700 font-medium max-w-md">
-            Kalibrasi 6 detik membantu AI membedakan suara napas Anda dari kebisingan
-            ruangan secara akurat.
-          </p>
+
+          <div>
+            <h1 className="font-[family-name:var(--font-fredoka)] text-2xl sm:text-3xl font-bold text-[#1C1917]">
+              Persiapan Suara Sebelum Berlari
+            </h1>
+            <p className="text-sm text-stone-600 font-medium max-w-md mt-1">
+              Luangkan 6 detik agar jalur lari mengenali suasana ruangan dan suara
+              asli Anda dengan nyaman.
+            </p>
+          </div>
         </div>
 
-        {/* Step Indicator Pills */}
+        {/* 2 Tahap Langkah */}
         <div className="grid grid-cols-2 gap-3">
           <div
-            className={`p-3 rounded-2xl border-2 flex items-center gap-2.5 transition-all ${
+            className={`p-3.5 rounded-2xl border transition-all flex items-center gap-2.5 ${
               phase === "step1_silence"
-                ? "bg-amber-50 border-amber-400 shadow-md"
+                ? "bg-amber-50/90 border-amber-300 shadow-sm"
                 : phase === "step2_ready" ||
                     phase === "step2_vocal" ||
                     phase === "complete"
-                  ? "bg-emerald-50 border-emerald-300"
-                  : "bg-slate-50 border-slate-200"
+                  ? "bg-emerald-50/80 border-emerald-200"
+                  : "bg-stone-100/60 border-white/80"
             }`}
           >
             <VolumeX
@@ -277,27 +325,27 @@ export default function CalibratePage() {
                   : phase === "step2_ready" ||
                       phase === "step2_vocal" ||
                       phase === "complete"
-                    ? "text-emerald-600"
-                    : "text-slate-400"
+                    ? "text-[#059669]"
+                    : "text-stone-400"
               }`}
             />
             <div className="text-left">
-              <div className="text-[11px] font-black uppercase tracking-wider text-slate-500">
-                Langkah 1 (3 Detik)
+              <div className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
+                Tahap 1 &bull; 3 Detik
               </div>
-              <div className="text-xs sm:text-sm font-extrabold text-sky-950">
-                Diam / Sunyi
+              <div className="text-xs sm:text-sm font-bold text-[#1C1917]">
+                Diam Tenang
               </div>
             </div>
           </div>
 
           <div
-            className={`p-3 rounded-2xl border-2 flex items-center gap-2.5 transition-all ${
+            className={`p-3.5 rounded-2xl border transition-all flex items-center gap-2.5 ${
               phase === "step2_vocal" || phase === "step2_ready"
-                ? "bg-emerald-50 border-emerald-400 shadow-md"
+                ? "bg-emerald-50/90 border-emerald-300 shadow-sm"
                 : phase === "complete"
-                  ? "bg-emerald-50 border-emerald-300"
-                  : "bg-slate-50 border-slate-200"
+                  ? "bg-emerald-50/80 border-emerald-200"
+                  : "bg-stone-100/60 border-white/80"
             }`}
           >
             <Volume2
@@ -305,88 +353,148 @@ export default function CalibratePage() {
                 phase === "step2_vocal" ||
                 phase === "step2_ready" ||
                 phase === "complete"
-                  ? "text-emerald-600"
-                  : "text-slate-400"
+                  ? "text-[#059669]"
+                  : "text-stone-400"
               }`}
             />
             <div className="text-left">
-              <div className="text-[11px] font-black uppercase tracking-wider text-slate-500">
-                Langkah 2 (3 Detik)
+              <div className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
+                Tahap 2 &bull; 3 Detik
               </div>
-              <div className="text-xs sm:text-sm font-extrabold text-sky-950">
+              <div className="text-xs sm:text-sm font-bold text-[#1C1917]">
                 Bersuara &ldquo;Aaaa...&rdquo;
               </div>
             </div>
           </div>
         </div>
 
-        {/* Live Audio Level Meter */}
-        <div className="p-4 rounded-2xl bg-sky-50 border-2 border-sky-200 flex flex-col gap-2">
-          <div className="flex items-center justify-between text-xs font-bold text-sky-900">
-            <span>Level Suara Mikrofon (Real-time)</span>
-            <span className="font-mono text-sky-700">
-              RMS: {liveRms.toFixed(4)} | ZCR: {liveZcr.toFixed(2)}
+        {/* Meteran Suara Real-time + Toggle Info Sensor */}
+        <div className="p-4 rounded-2xl bg-white/70 border border-white/80 flex flex-col gap-2.5">
+          <div className="flex items-center justify-between text-xs font-bold text-[#1C1917]">
+            <span>
+              {isOverThreshold
+                ? "Suara Terdeteksi Baik"
+                : "Respons Suara Mikrofon"}
             </span>
+
+            <button
+              type="button"
+              onClick={() => setShowSensorInfo((prev) => !prev)}
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-stone-600 hover:text-[#1C1917] px-2.5 py-1 rounded-xl bg-stone-100/80 border border-stone-200/70 cursor-pointer"
+            >
+              <span>Info Sensor</span>
+              <ChevronDown
+                className={`w-3 h-3 transition-transform ${
+                  showSensorInfo ? "rotate-180" : ""
+                }`}
+              />
+            </button>
           </div>
 
-          <div className="relative w-full h-6 rounded-xl bg-white border-2 border-sky-200 overflow-hidden">
+          <div className="relative w-full h-4 rounded-xl bg-stone-200/70 overflow-hidden">
             <div
-              className={`h-full transition-all duration-75 rounded-l-lg ${
-                phase === "step2_vocal" && meterPercent >= thresholdPercent
-                  ? "bg-gradient-to-r from-emerald-400 to-teal-500"
-                  : phase === "step1_silence"
-                    ? "bg-gradient-to-r from-amber-300 to-amber-500"
-                    : "bg-gradient-to-r from-sky-400 to-cyan-500"
+              className={`h-full transition-all duration-75 rounded-l-xl ${
+                phase === "step1_silence"
+                  ? "bg-gradient-to-r from-amber-300 to-amber-500"
+                  : "bg-gradient-to-r from-[#34D399] to-[#059669]"
               }`}
               style={{ width: `${meterPercent}%` }}
             />
-            {/* Garis batas threshold setelah step 1 */}
             {(phase === "step2_ready" ||
               phase === "step2_vocal" ||
               phase === "complete") && (
               <div
                 className="absolute top-0 bottom-0 w-0.5 bg-rose-500 z-10"
                 style={{ left: `${thresholdPercent}%` }}
-                title="Ambang batas suara (Threshold)"
+                title="Garis batas suara"
               />
             )}
           </div>
+
+          {showSensorInfo && (
+            <div className="pt-2 border-t border-stone-200/70 flex flex-col gap-2 text-[11px] font-mono text-stone-600">
+              <div className="flex items-center justify-between">
+                <span>RMS: {liveRms.toFixed(4)}</span>
+                <span>ZCR: {liveZcr.toFixed(2)}</span>
+                <span>Threshold: {measuredThreshold.toFixed(4)}</span>
+              </div>
+              {calibrationResult && (
+                <div className="grid grid-cols-3 gap-2 text-center pt-1">
+                  <div className="p-1.5 rounded-xl bg-white/90 border border-stone-200/60">
+                    <div className="text-[10px] font-sans text-stone-500">
+                      Noise Floor
+                    </div>
+                    <div className="font-bold text-[#1C1917]">
+                      {calibrationResult.noiseFloor.toFixed(4)}
+                    </div>
+                  </div>
+                  <div className="p-1.5 rounded-xl bg-white/90 border border-stone-200/60">
+                    <div className="text-[10px] font-sans text-stone-500">
+                      Threshold
+                    </div>
+                    <div className="font-bold text-[#059669]">
+                      {calibrationResult.threshold.toFixed(4)}
+                    </div>
+                  </div>
+                  <div className="p-1.5 rounded-xl bg-white/90 border border-stone-200/60">
+                    <div className="text-[10px] font-sans text-stone-500">
+                      Vokal
+                    </div>
+                    <div className="font-bold text-amber-600">
+                      {calibrationResult.baselineLoudness.toFixed(4)}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Error / Denied State */}
         {(micStatus === "denied" || micStatus === "error") && micError && (
-          <div className="p-4 rounded-2xl bg-rose-50 border-2 border-rose-300 text-rose-900 text-sm font-semibold flex flex-col gap-2">
-            <p className="font-black text-rose-700">Akses Mikrofon Bermasalah</p>
-            <p>{micError}</p>
+          <div className="p-4 rounded-2xl bg-rose-50/90 border border-rose-200 text-rose-900 text-sm font-medium flex flex-col gap-1">
+            <p className="font-bold text-rose-700">Akses Mikrofon Diperlukan</p>
+            <p className="text-xs">{micError}</p>
           </div>
         )}
 
-        {/* Active Step Status Card */}
+        {/* Cooldown Notice when 0 lives */}
+        {stateReady && !canPlay && (
+          <div className="p-3.5 rounded-2xl bg-rose-50/90 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
+            <Clock className="w-4 h-4 shrink-0 text-rose-600" />
+            <span>
+              Nyawa sedang habis (0/3). Anda tetap bisa menguji mikrofon, namun
+              bermain dibuka kembali setelah +1 nyawa pulih dalam{" "}
+              <span className="font-mono font-bold">{cooldownLabel}</span>.
+            </span>
+          </div>
+        )}
+
+        {/* Active Step Status */}
         {phase === "intro" && (
-          <div className="p-4 rounded-2xl bg-amber-50 border-2 border-amber-200 text-center flex flex-col gap-1.5">
-            <p className="text-sm font-extrabold text-amber-900">
-              Cara Kalibrasi:
+          <div className="p-4 rounded-2xl bg-white/60 border border-white/80 text-center flex flex-col gap-1">
+            <p className="text-sm font-bold text-[#1C1917]">
+              Langkah Persiapan Singkat:
             </p>
-            <p className="text-xs sm:text-sm text-amber-800 font-medium">
-              1. Tekan tombol di bawah &amp; izinkan mikrofon.
+            <p className="text-xs sm:text-sm text-stone-600 font-medium leading-relaxed">
+              1. Diam tenang selama <strong>3 detik</strong> untuk mengukur
+              keheningan ruangan.
               <br />
-              2. Diam tenang selama <strong>3 detik</strong> (ukur kebisingan).
-              <br />
-              3. Ucapkan suara stabil <em>&ldquo;Aaaaaa...&rdquo;</em> selama{" "}
+              2. Lalu bersuara stabil <em>&ldquo;Aaaaaa...&rdquo;</em> selama{" "}
               <strong>3 detik</strong>.
             </p>
           </div>
         )}
 
         {phase === "step1_silence" && (
-          <div className="p-5 rounded-2xl bg-amber-100/80 border-2 border-amber-400 text-center flex flex-col gap-3">
-            <span className="text-3xl font-black text-amber-900">
-              🤫 Harap Diam... ({countdownSec}d)
+          <div className="p-5 rounded-2xl bg-amber-50/90 border border-amber-200 text-center flex flex-col gap-2.5">
+            <span className="font-[family-name:var(--font-fredoka)] text-2xl sm:text-3xl font-bold text-amber-900">
+              Harap Diam... ({countdownSec}d)
             </span>
-            <p className="text-xs font-bold text-amber-800">
-              Sedang mengukur kebisingan latar belakang ruangan...
+            <p className="text-xs font-semibold text-amber-800">
+              Mengukur suara ruangan agar lari karakter tidak terganggu...
             </p>
-            <div className="w-full h-3 rounded-full bg-white overflow-hidden border border-amber-300">
+            <div className="w-full h-2.5 rounded-full bg-white overflow-hidden">
               <div
                 className="h-full bg-amber-500 transition-all duration-75"
                 style={{ width: `${progressPct}%` }}
@@ -396,24 +504,24 @@ export default function CalibratePage() {
         )}
 
         {phase === "step2_ready" && (
-          <div className="p-5 rounded-2xl bg-sky-100 border-2 border-sky-400 text-center flex flex-col gap-2 animate-pulse">
-            <span className="text-xl font-black text-sky-900">
-              Bersiap! Sekarang keluarkan suara...
+          <div className="p-5 rounded-2xl bg-sky-50/90 border border-sky-200 text-center animate-pulse">
+            <span className="font-[family-name:var(--font-fredoka)] text-xl font-bold text-sky-900">
+              Bagus! Bersiap keluarkan suara...
             </span>
           </div>
         )}
 
         {phase === "step2_vocal" && (
-          <div className="p-5 rounded-2xl bg-emerald-100/80 border-2 border-emerald-400 text-center flex flex-col gap-3">
-            <span className="text-3xl font-black text-emerald-900">
-              🗣️ Bersuara &ldquo;Aaaaa...&rdquo; ({countdownSec}d)
+          <div className="p-5 rounded-2xl bg-emerald-50/90 border border-emerald-200 text-center flex flex-col gap-2.5">
+            <span className="font-[family-name:var(--font-fredoka)] text-2xl sm:text-3xl font-bold text-emerald-900">
+              Bersuara &ldquo;Aaaaa...&rdquo; ({countdownSec}d)
             </span>
-            <p className="text-xs font-bold text-emerald-800">
-              Pertahankan suara stabil selama 3 detik!
+            <p className="text-xs font-semibold text-emerald-700">
+              Pertahankan suara stabil sampai hitungan selesai!
             </p>
-            <div className="w-full h-3 rounded-full bg-white overflow-hidden border border-emerald-300">
+            <div className="w-full h-2.5 rounded-full bg-white overflow-hidden">
               <div
-                className="h-full bg-emerald-500 transition-all duration-75"
+                className="h-full bg-[#059669] transition-all duration-75"
                 style={{ width: `${progressPct}%` }}
               />
             </div>
@@ -421,37 +529,17 @@ export default function CalibratePage() {
         )}
 
         {phase === "complete" && calibrationResult && (
-          <div className="p-4 rounded-2xl bg-emerald-50 border-2 border-emerald-300 flex flex-col gap-3">
-            <div className="flex items-center gap-2 text-emerald-800 font-black text-base">
-              <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0" />
-              <span>Kalibrasi Selesai &amp; Tersimpan!</span>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2 text-center text-xs">
-              <div className="p-2 rounded-xl bg-white border border-emerald-200">
-                <div className="text-slate-500 font-semibold">Noise Floor</div>
-                <div className="font-mono font-black text-sky-900">
-                  {calibrationResult.noiseFloor.toFixed(4)}
-                </div>
-              </div>
-              <div className="p-2 rounded-xl bg-white border border-emerald-200">
-                <div className="text-slate-500 font-semibold">Threshold VAD</div>
-                <div className="font-mono font-black text-emerald-700">
-                  {calibrationResult.threshold.toFixed(4)}
-                </div>
-              </div>
-              <div className="p-2 rounded-xl bg-white border border-emerald-200">
-                <div className="text-slate-500 font-semibold">Baseline Vokal</div>
-                <div className="font-mono font-black text-amber-600">
-                  {calibrationResult.baselineLoudness.toFixed(4)}
-                </div>
-              </div>
+          <div className="p-4 rounded-2xl bg-emerald-50/90 border border-emerald-200 flex flex-col gap-2.5">
+            <div className="flex items-center gap-2 text-emerald-900 font-bold text-base">
+              <CheckCircle2 className="w-5 h-5 text-[#059669] shrink-0" />
+              <span>Suara Siap! Anda siap berlari di jalur 3D.</span>
             </div>
 
             {vocalWarning && (
-              <p className="text-xs font-bold text-amber-800 bg-amber-100/80 p-2.5 rounded-xl border border-amber-300">
-                ⚠️ {vocalWarning}
-              </p>
+              <div className="flex items-start gap-2 text-xs font-semibold text-amber-900 bg-amber-50 p-3 rounded-xl border border-amber-200">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                <span>{vocalWarning}</span>
+              </div>
             )}
           </div>
         )}
@@ -463,13 +551,15 @@ export default function CalibratePage() {
               type="button"
               onClick={handleStartCalibration}
               disabled={micStatus === "requesting"}
-              className="w-full py-4 px-6 rounded-2xl bg-gradient-to-r from-sky-500 to-cyan-500 hover:brightness-105 active:scale-95 disabled:opacity-60 text-white font-black text-lg shadow-xl border-2 border-sky-300 transition-all flex items-center justify-center gap-2"
+              className="w-full py-4 px-6 rounded-2xl bg-gradient-to-b from-[#34D399] to-[#059669] disabled:opacity-60 text-white font-extrabold text-lg shadow-[inset_0_2px_1px_rgba(255,255,255,0.4),0_8px_20px_rgba(5,150,105,0.35)] hover:scale-[1.02] active:scale-[0.98] transition-all duration-200 flex items-center justify-center gap-2 cursor-pointer"
             >
               <Mic className="w-5 h-5" />
               <span>
                 {micStatus === "requesting"
                   ? "Meminta Izin Mikrofon..."
-                  : "Mulai Kalibrasi (6 Detik)"}
+                  : micStatus === "denied" || micStatus === "error"
+                    ? "Coba Lagi & Mulai Persiapan"
+                    : "Mulai Persiapan (6 Detik)"}
               </span>
             </button>
           )}
@@ -479,7 +569,7 @@ export default function CalibratePage() {
               <button
                 type="button"
                 onClick={handleStartCalibration}
-                className="sm:w-1/3 py-3.5 px-4 rounded-2xl bg-white hover:bg-slate-50 active:scale-95 text-sky-900 font-extrabold text-sm border-2 border-sky-200 shadow-md transition-all flex items-center justify-center gap-1.5"
+                className="sm:w-1/3 py-3.5 px-4 rounded-2xl bg-white/80 hover:bg-white text-[#1C1917] font-bold text-sm border border-stone-200/80 shadow-sm hover:scale-[1.02] active:scale-[0.98] transition-all duration-200 flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <RotateCcw className="w-4 h-4" />
                 <span>Ulangi</span>
@@ -488,7 +578,7 @@ export default function CalibratePage() {
               <button
                 type="button"
                 onClick={handleContinueToPlay}
-                className="sm:w-2/3 py-3.5 px-6 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:brightness-105 active:scale-95 text-white font-black text-lg shadow-xl border-2 border-emerald-300 transition-all flex items-center justify-center gap-2"
+                className="sm:w-2/3 py-3.5 px-6 rounded-2xl bg-gradient-to-b from-[#34D399] to-[#059669] text-white font-extrabold text-lg shadow-[inset_0_2px_1px_rgba(255,255,255,0.4),0_8px_20px_rgba(5,150,105,0.35)] hover:scale-[1.02] active:scale-[0.98] transition-all duration-200 flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Play className="w-5 h-5 fill-white" />
                 <span>Lanjut Bermain</span>
@@ -498,8 +588,8 @@ export default function CalibratePage() {
         </div>
       </section>
 
-      <footer className="text-xs font-semibold text-sky-900/70 text-center">
-        Semua pemrosesan suara berjalan lokal di browser Anda (Edge AI) — tidak dikirim ke server.
+      <footer className="text-xs font-medium text-stone-500 text-center">
+        Suara diproses langsung di perangkat Anda dan tidak dikirim ke server.
       </footer>
     </main>
   );

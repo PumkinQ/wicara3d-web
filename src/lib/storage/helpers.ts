@@ -1,15 +1,16 @@
 // src/lib/storage/helpers.ts
-// Helper integrasi siap pakai untuk SE 1 (level mapping, unlock check, & ringkasan statistik).
+// Helper integrasi siap pakai untuk SE 1 & PDF Architect (ringkasan statistik sesi v1.2).
 
 import {
-  LEVELS_PER_STAGE,
-  MAX_LEVEL,
   TARGET_SYLLABLES,
   type GameData,
-  type Progress,
+  type SessionEndReason,
 } from "@/types/game";
-
-const MAX_STAGES = Math.ceil(MAX_LEVEL / LEVELS_PER_STAGE);
+import {
+  getIntensityLevel,
+  getSeasonFromScore,
+  type Season,
+} from "@/types/gameplay";
 
 export interface PhonemeChartDatum {
   phoneme: string;
@@ -26,6 +27,14 @@ export interface StatisticsSummary {
   maxBreathSeconds: number;
   overallAccuracyPercent: number;
   phonemeChartData: PhonemeChartDatum[];
+  sessionId: string;
+  endReason: SessionEndReason;
+  finalScore: number;
+  highScore: number;
+  obstaclesCleared: number;
+  breathSegmentsSeconds: number[];
+  season: Season;
+  intensityLevel: number;
 }
 
 /** Format detik menjadi durasi teks bahasa Indonesia (mis. "1 jam 12 menit 5 detik"). */
@@ -35,48 +44,6 @@ export function formatDurationIndo(seconds: number): string {
   const m = Math.floor((safe % 3600) / 60);
   const s = safe % 60;
   return [h && `${h} jam`, (h || m) && `${m} menit`, `${s} detik`].filter(Boolean).join(" ");
-}
-
-/**
- * Konversi pasangan `(stage, levelInStage)` (mis. dari `/play?stage=1&level=2`)
- * menjadi level global `1..30`.
- */
-export function toGlobalLevel(stage: number, levelInStage: number): number {
-  const safeStage = Number.isFinite(stage)
-    ? Math.min(MAX_STAGES, Math.max(1, Math.floor(stage)))
-    : 1;
-  const safeLevel = Number.isFinite(levelInStage)
-    ? Math.min(LEVELS_PER_STAGE, Math.max(1, Math.floor(levelInStage)))
-    : 1;
-  return Math.min(MAX_LEVEL, Math.max(1, (safeStage - 1) * LEVELS_PER_STAGE + safeLevel));
-}
-
-/**
- * Konversi level global `1..30` kembali menjadi `{ stage, level }`
- * dengan `stage` `1..3` dan `level` `1..10`.
- */
-export function fromGlobalLevel(globalLevel: number): { stage: number; level: number } {
-  const safeGlobal = Number.isFinite(globalLevel)
-    ? Math.min(MAX_LEVEL, Math.max(1, Math.floor(globalLevel)))
-    : 1;
-  const stage = Math.floor((safeGlobal - 1) / LEVELS_PER_STAGE) + 1;
-  const level = ((safeGlobal - 1) % LEVELS_PER_STAGE) + 1;
-  return { stage, level };
-}
-
-/** Cek apakah `(stage, levelInStage)` sudah terbuka berdasarkan `progress`. */
-export function isLevelUnlocked(
-  progress: Progress,
-  stage: number,
-  levelInStage: number,
-): boolean {
-  if (!Number.isFinite(stage) || !Number.isFinite(levelInStage)) return false;
-  const s = Math.floor(stage);
-  const l = Math.floor(levelInStage);
-  if (s < 1 || s > MAX_STAGES || l < 1 || l > LEVELS_PER_STAGE) return false;
-
-  const globalLevel = (s - 1) * LEVELS_PER_STAGE + l;
-  return progress.unlocked_stages.includes(s) && globalLevel <= progress.highest_level_reached;
 }
 
 const getStatus = (
@@ -90,20 +57,47 @@ const getStatus = (
 };
 
 /**
- * Ringkas statistik game agar siap ditampilkan di halaman `/statistics` dan grafik.
+ * Ringkas statistik sesi terakhir (v1.2 Infinity Run) agar siap dipakai di `/statistics` & PDF.
+ * Membaca dari `data.current_session_statistics ?? data.statistics`.
  * `phonemeChartData` selalu memuat seluruh `TARGET_SYLLABLES` + fonem lain yang tercatat,
  * terurut dari akurasi terendah ke tertinggi (prioritas latihan di urutan pertama).
  */
 export function getStatisticsSummary(data: GameData): StatisticsSummary {
-  const st = data.statistics;
+  const session = data.current_session_statistics ?? data.statistics;
+  const fallback = data.statistics;
 
-  const avgBreathRaw =
-    st.breath_sample_count > 0 ? st.breath_total_seconds / st.breath_sample_count : 0;
+  const breathSegmentsSeconds = Array.isArray(session.breath_segments_seconds)
+    ? session.breath_segments_seconds.filter((v) => Number.isFinite(v) && v > 0)
+    : Array.isArray(fallback?.breath_segments_seconds)
+      ? fallback.breath_segments_seconds.filter((v) => Number.isFinite(v) && v > 0)
+      : [];
+
+  let avgBreathRaw = 0;
+  if (
+    Number.isFinite(session.average_breath_duration_seconds) &&
+    session.average_breath_duration_seconds > 0
+  ) {
+    avgBreathRaw = session.average_breath_duration_seconds;
+  } else if (breathSegmentsSeconds.length > 0) {
+    avgBreathRaw =
+      breathSegmentsSeconds.reduce((acc, v) => acc + v, 0) / breathSegmentsSeconds.length;
+  } else if (fallback && fallback.breath_sample_count > 0) {
+    avgBreathRaw = fallback.breath_total_seconds / fallback.breath_sample_count;
+  }
+
+  const maxFromSegments =
+    breathSegmentsSeconds.length > 0 ? Math.max(...breathSegmentsSeconds) : 0;
+  const maxBreathRaw = Math.max(
+    Number.isFinite(session.max_breath_duration_seconds) ? session.max_breath_duration_seconds : 0,
+    maxFromSegments,
+  );
+
   const averageBreathSeconds = Math.round(avgBreathRaw * 10) / 10;
-  const maxBreathSeconds = Math.round(st.max_breath_duration_seconds * 10) / 10;
+  const maxBreathSeconds = Math.round(maxBreathRaw * 10) / 10;
 
+  const phonemeMap = session.phoneme_accuracy ?? fallback?.phoneme_accuracy ?? {};
   const keys = new Set<string>(TARGET_SYLLABLES);
-  for (const rawKey of Object.keys(st.phoneme_accuracy)) {
+  for (const rawKey of Object.keys(phonemeMap)) {
     const k = rawKey.trim().toLowerCase();
     if (k && k !== "lainnya") keys.add(k);
   }
@@ -113,7 +107,7 @@ export function getStatisticsSummary(data: GameData): StatisticsSummary {
 
   const phonemeChartData: PhonemeChartDatum[] = Array.from(keys)
     .map((phoneme) => {
-      const stat = st.phoneme_accuracy[phoneme] ?? { attempts: 0, success: 0 };
+      const stat = phonemeMap[phoneme] ?? { attempts: 0, success: 0 };
       const attempts = Math.max(0, stat.attempts);
       const success = Math.min(attempts, Math.max(0, stat.success));
       totalAttempts += attempts;
@@ -131,6 +125,7 @@ export function getStatisticsSummary(data: GameData): StatisticsSummary {
     })
     .sort(
       (a, b) =>
+        (a.attempts === 0 ? 1 : 0) - (b.attempts === 0 ? 1 : 0) ||
         a.accuracy - b.accuracy ||
         b.attempts - a.attempts ||
         a.phoneme.localeCompare(b.phoneme),
@@ -139,11 +134,34 @@ export function getStatisticsSummary(data: GameData): StatisticsSummary {
   const overallAccuracyPercent =
     totalAttempts > 0 ? Math.round((totalSuccess / totalAttempts) * 100) : 0;
 
+  const playTimeSeconds = Number.isFinite(session.play_time_seconds)
+    ? session.play_time_seconds
+    : (fallback?.total_play_time_seconds ?? 0);
+
+  const finalScore = Number.isFinite(session.final_score)
+    ? Math.max(0, Math.round(session.final_score))
+    : 0;
+  const highScore = Math.max(
+    finalScore,
+    Number.isFinite(data.user_state.high_score) ? Math.round(data.user_state.high_score) : 0,
+  );
+  const obstaclesCleared = Number.isFinite(session.obstacles_cleared)
+    ? Math.max(0, Math.round(session.obstacles_cleared))
+    : 0;
+
   return {
-    totalPlayTimeFormatted: formatDurationIndo(st.total_play_time_seconds),
+    totalPlayTimeFormatted: formatDurationIndo(playTimeSeconds),
     averageBreathSeconds,
     maxBreathSeconds,
     overallAccuracyPercent,
     phonemeChartData,
+    sessionId: session.session_id,
+    endReason: session.end_reason,
+    finalScore,
+    highScore,
+    obstaclesCleared,
+    breathSegmentsSeconds,
+    season: getSeasonFromScore(finalScore),
+    intensityLevel: getIntensityLevel(finalScore),
   };
 }

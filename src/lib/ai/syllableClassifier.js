@@ -27,7 +27,9 @@ export class SyllableClassifier {
     this.model = await this.tf.loadLayersModel(`${modelBasePath}/model.json`);
 
     // Warmup 1x agar shader WebGL terkompilasi sebelum pemain mulai bermain
-    this.predictWaveform(new Float32Array(this.config.duration_samples));
+    this.predictWaveform(new Float32Array(this.config.duration_samples), {
+      autoGain: false,
+    });
 
     return this.config;
   }
@@ -40,6 +42,24 @@ export class SyllableClassifier {
     } else {
       const padLeft = Math.floor((targetLen - samples.length) / 2);
       out.set(samples, padLeft);
+    }
+    return out;
+  }
+
+  // Naikkan volume suara lembut (seperti "ma" dari jarak normal) tanpa memperbesar noise hening
+  static normalizeGain(samples, targetPeak = 0.75, minPeak = 0.035, maxGain = 6.0) {
+    let peak = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const abs = Math.abs(samples[i]);
+      if (abs > peak) peak = abs;
+    }
+
+    if (peak < minPeak || peak >= targetPeak) return samples;
+
+    const gain = Math.min(targetPeak / peak, maxGain);
+    const out = new Float32Array(samples.length);
+    for (let i = 0; i < samples.length; i++) {
+      out[i] = Math.max(-1, Math.min(1, samples[i] * gain));
     }
     return out;
   }
@@ -76,13 +96,22 @@ export class SyllableClassifier {
   }
 
   // Prediksi langsung dari Float32Array 16kHz Mono
-  predictWaveform(rawSamples) {
+  predictWaveform(rawSamples, options = {}) {
     if (!this.model || !this.config || !this.melWeightMatrix) {
       throw new Error("Model belum dimuat. Panggil load() terlebih dahulu.");
     }
 
+    const { autoGain = true } = options;
     const tf = this.tf;
-    const wav = SyllableClassifier.normalizeLength(rawSamples, this.config.duration_samples);
+
+    let wav = SyllableClassifier.normalizeLength(
+      rawSamples,
+      this.config.duration_samples
+    );
+    if (autoGain) {
+      wav = SyllableClassifier.normalizeGain(wav);
+    }
+
     const t0 = performance.now();
 
     const probsArray = tf.tidy(() => {
@@ -116,12 +145,27 @@ export class SyllableClassifier {
       }
     });
 
+    // Threshold khusus per suku kata (bisa ditimpa dari preprocess_config.json jika ada)
+    const defaultClassThresholds = {
+      bu: 0.70,
+      ma: 0.50,
+      pa: 0.72,
+      ti: 0.72,
+    };
+    const classThresholds = {
+      ...defaultClassThresholds,
+      ...(this.config.class_thresholds || {}),
+    };
+    const activeThreshold =
+      classThresholds[bestClass] ?? this.config.confidence_threshold;
+
     const passedThreshold =
-      bestClass !== "lainnya" && bestScore >= this.config.confidence_threshold;
+      bestClass !== "lainnya" && bestScore >= activeThreshold;
 
     return {
       predictedClass: bestClass,
       confidence: bestScore,
+      thresholdUsed: activeThreshold,
       passedThreshold,
       probabilities,
       latencyMs,
@@ -133,7 +177,7 @@ export class SyllableClassifier {
     const res = await fetch(sampleUrl);
     const sample = await res.json();
     const wav = new Float32Array(sample.waveform);
-    const result = this.predictWaveform(wav);
+    const result = this.predictWaveform(wav, { autoGain: false });
 
     let maxDiff = 0;
     const comparison = this.config.classes.map((cls) => {

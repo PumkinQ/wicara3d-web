@@ -3,15 +3,14 @@
 
 export const STORAGE_KEY = "wicara3d:save";
 export const CALIBRATION_STORAGE_KEY = "wicara3d:calibration";
-export const STORAGE_VERSION = 3;
+export const STORAGE_VERSION = 4;
 
 export const MAX_LIVES = 3;
-export const MAX_LEVEL = 30;
-export const LEVELS_PER_STAGE = 10;
 
 /** Suku kata target sesuai `public/ai-models/preprocess_config.json`. */
 export const TARGET_SYLLABLES = ["bu", "ma", "pa", "ti"] as const;
 export type TargetSyllable = (typeof TARGET_SYLLABLES)[number];
+export type TargetPhoneme = TargetSyllable;
 export type ClassifiedSyllable = TargetSyllable | "lainnya";
 
 /** Hasil inferensi dari `SyllableClassifier.predictWaveform()` (`src/lib/ai/syllableClassifier.js`). */
@@ -19,6 +18,7 @@ export interface SyllablePredictionResult {
   predictedClass: ClassifiedSyllable;
   confidence: number;
   passedThreshold: boolean;
+  thresholdUsed?: number;
   probabilities: Record<ClassifiedSyllable, number>;
   latencyMs: number;
 }
@@ -49,6 +49,7 @@ export interface CalibrationSessionData {
   sampleRate: number;
   calibratedAt: string;
 }
+export type CalibrationData = CalibrationSessionData;
 
 /** 3600 detik (1 jam) per nyawa sesuai docs/PROJECT_BRIEF.md. Override testing via NEXT_PUBLIC_COOLDOWN_MS. */
 export const COOLDOWN_MS =
@@ -73,12 +74,6 @@ export interface PhonemeStat {
   success: number;
 }
 
-export interface Progress {
-  unlocked_stages: number[];
-  /** Level global tertinggi yang sudah terbuka (1-30). */
-  highest_level_reached: number;
-}
-
 export type SessionEndReason = "in_progress" | "game_over" | "stopped";
 
 /** Skema persis `current_session_statistics` di docs/PROJECT_BRIEF.md. */
@@ -93,6 +88,7 @@ export interface CurrentSessionStatistics {
   breath_segments_seconds: number[];
   phoneme_accuracy: Record<string, PhonemeStat>;
 }
+export type SessionStatistics = CurrentSessionStatistics;
 
 /** Format statistik kompatibel penuh dengan helper & PDF generator SE2. */
 export interface Statistics extends CurrentSessionStatistics {
@@ -103,7 +99,6 @@ export interface Statistics extends CurrentSessionStatistics {
 
 export interface GameData {
   user_state: UserState;
-  progress: Progress;
   current_session_statistics: CurrentSessionStatistics;
   statistics: Statistics;
 }
@@ -154,7 +149,6 @@ export const createDefaultData = (now = Date.now()): GameData => {
       last_seen_ms: null,
       high_score: 0,
     },
-    progress: { unlocked_stages: [1], highest_level_reached: 1 },
     current_session_statistics: toCurrentSessionStatistics(stats),
     statistics: stats,
   };
