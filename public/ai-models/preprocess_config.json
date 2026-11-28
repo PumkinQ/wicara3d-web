@@ -24,7 +24,7 @@
   "confidence_threshold": 0.72,
   "class_thresholds": {
   "bu": 0.70,
-  "ma": 0.50,
+  "ma": 0.42,
   "pa": 0.72,
   "ti": 0.72
   }
