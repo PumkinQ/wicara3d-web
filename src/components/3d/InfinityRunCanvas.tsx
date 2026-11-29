@@ -22,9 +22,11 @@ import {
   type PlaceholderCharacterRig,
 } from "./infinityRunHelpers";
 import {
+  OBSTACLE_LOOKAHEAD_Z,
   POINTS_PER_OBSTACLE,
   TARGET_SYLLABLES_LIST,
-  getObstacleSpawnDistance,
+  getObstacleGap,
+  getObstaclesClearedFromScore,
   getSeasonFromScore,
   getTrackSpeed,
   type Season,
@@ -310,99 +312,181 @@ export function InfinityRunCanvas({
       currentAction = target;
     };
 
-    // 6. Setup Obstacle Pool & Debris
-    const obstacleWrapper = new THREE.Group();
-    scene.add(obstacleWrapper);
+    // 6. Setup Obstacle Pool, Lookahead Queue & Shared Debris
+    const obstaclesGroup = new THREE.Group();
+    obstaclesGroup.visible = !controlRef.current.showcaseMode;
+    scene.add(obstaclesGroup);
 
-    const obstacleTemplates: Partial<Record<TargetSyllable, THREE.Object3D>> = {};
-    const obstacleVisualPool: Record<TargetSyllable, THREE.Object3D> = {
+    const placeholderTemplates: Record<TargetSyllable, THREE.Object3D> = {
       BU: createPlaceholderObstacle("BU"),
       MA: createPlaceholderObstacle("MA"),
       PA: createPlaceholderObstacle("PA"),
       TI: createPlaceholderObstacle("TI"),
     };
+    const obstacleTemplates: Partial<Record<TargetSyllable, THREE.Object3D>> = {};
 
-    let activeObstacleVisual: THREE.Object3D = obstacleVisualPool.BU;
-    obstacleWrapper.add(activeObstacleVisual);
+    const createObstacleVisual = (syllable: TargetSyllable): THREE.Object3D => {
+      const template = obstacleTemplates[syllable] ?? placeholderTemplates[syllable];
+      return template.clone(true);
+    };
+
+    interface QueuedObstacle {
+      id: number;
+      syllable: TargetSyllable;
+      wrapper: THREE.Group;
+      visual: THREE.Object3D;
+      z: number;
+      hasTriggeredStop: boolean;
+      isDestroying: boolean;
+      destroyElapsed: number;
+    }
+
+    let nextObstacleId = 1;
+    let internalScore = controlRef.current.score;
+    const activeObstacles: QueuedObstacle[] = [];
 
     const debrisPool = createDebrisPool();
-    obstacleWrapper.add(debrisPool.group);
+    debrisPool.group.visible = false;
+    obstaclesGroup.add(debrisPool.group);
 
-    let internalScore = controlRef.current.score;
-    const initialSyllable = pickRandomSyllable();
-    const obstacleState = {
-      syllable: initialSyllable,
-      z: -getObstacleSpawnDistance(internalScore),
-      hasTriggeredStop: false,
-      isDestroying: false,
-      destroyElapsed: 0,
+    const getEffectiveScore = () => Math.max(internalScore, controlRef.current.score);
+
+    const createQueuedObstacle = (syllable: TargetSyllable, spawnZ: number): QueuedObstacle => {
+      const wrapper = new THREE.Group();
+      wrapper.position.set(0, 0, spawnZ);
+
+      const visual = createObstacleVisual(syllable);
+      visual.position.set(0, 0, 0);
+      visual.scale.set(1, 1, 1);
+      visual.visible = true;
+      wrapper.add(visual);
+      obstaclesGroup.add(wrapper);
+
+      return {
+        id: nextObstacleId++,
+        syllable,
+        wrapper,
+        visual,
+        z: spawnZ,
+        hasTriggeredStop: false,
+        isDestroying: false,
+        destroyElapsed: 0,
+      };
     };
 
-    const setActiveObstacleVisual = (syllable: TargetSyllable) => {
-      obstacleWrapper.remove(activeObstacleVisual);
-      activeObstacleVisual = obstacleVisualPool[syllable];
-      activeObstacleVisual.position.set(0, 0, 0);
-      activeObstacleVisual.scale.set(1, 1, 1);
-      activeObstacleVisual.visible = true;
-      obstacleWrapper.add(activeObstacleVisual);
+    const removeQueuedObstacle = (target: QueuedObstacle) => {
+      const idx = activeObstacles.indexOf(target);
+      if (idx !== -1) {
+        activeObstacles.splice(idx, 1);
+      }
+      obstaclesGroup.remove(target.wrapper);
     };
 
-    const spawnObstacle = (customZ?: number) => {
-      const nextSyllable = pickRandomSyllable();
-      const effectiveScore = Math.max(internalScore, controlRef.current.score);
-      const spawnZ = customZ ?? -getObstacleSpawnDistance(effectiveScore);
-
-      obstacleState.syllable = nextSyllable;
-      obstacleState.z = spawnZ;
-      obstacleState.hasTriggeredStop = false;
-      obstacleState.isDestroying = false;
-      obstacleState.destroyElapsed = 0;
-
-      debrisPool.group.visible = false;
-      obstacleWrapper.position.set(0, 0, spawnZ);
-      setActiveObstacleVisual(nextSyllable);
+    const findNearestActiveObstacle = (): QueuedObstacle | null => {
+      let nearest: QueuedObstacle | null = null;
+      for (const obs of activeObstacles) {
+        if (obs.isDestroying) continue;
+        if (!nearest || obs.z > nearest.z) {
+          nearest = obs;
+        }
+      }
+      return nearest;
     };
 
-    setActiveObstacleVisual(initialSyllable);
-    obstacleWrapper.position.set(0, 0, obstacleState.z);
+    // Populate upcoming obstacles ahead along the track up to OBSTACLE_LOOKAHEAD_Z
+    const ensureLookaheadObstacles = () => {
+      const effectiveCleared = getObstaclesClearedFromScore(getEffectiveScore());
+      let hasQueued = false;
+      let furthestZ = 0;
+      let unclearedCount = 0;
+
+      for (const obs of activeObstacles) {
+        if (!obs.isDestroying) {
+          unclearedCount++;
+        }
+        if (!hasQueued || obs.z < furthestZ) {
+          furthestZ = obs.z;
+          hasQueued = true;
+        }
+      }
+
+      if (!hasQueued) {
+        const firstSpawnZ = -getObstacleGap(effectiveCleared, true);
+        activeObstacles.push(createQueuedObstacle(pickRandomSyllable(), firstSpawnZ));
+        furthestZ = firstSpawnZ;
+        unclearedCount = 1;
+      }
+
+      while (furthestZ > OBSTACLE_LOOKAHEAD_Z) {
+        const nextGap = getObstacleGap(effectiveCleared + unclearedCount, true);
+        const nextSpawnZ = furthestZ - nextGap;
+        activeObstacles.push(createQueuedObstacle(pickRandomSyllable(), nextSpawnZ));
+        furthestZ = nextSpawnZ;
+        unclearedCount++;
+      }
+    };
+
+    ensureLookaheadObstacles();
 
     // 7. Expose Imperative Controls
     if (triggerCorrectAnswerRef) {
       triggerCorrectAnswerRef.current = () => {
-        if (obstacleState.isDestroying) return;
-        obstacleState.isDestroying = true;
-        obstacleState.destroyElapsed = 0;
+        const target = findNearestActiveObstacle();
+        if (!target) return;
 
-        const color = SYLLABLE_COLORS[obstacleState.syllable];
+        target.isDestroying = true;
+        target.destroyElapsed = 0;
+
+        const color = SYLLABLE_COLORS[target.syllable];
         const firstDebrisMat = debrisPool.items[0]?.mesh.material;
         if (firstDebrisMat instanceof THREE.MeshStandardMaterial) {
           firstDebrisMat.color.set(color);
         }
+        debrisPool.group.position.set(0, 0, target.z);
         debrisPool.group.visible = true;
 
-        const baseScore = Math.max(internalScore, controlRef.current.score);
+        const baseScore = getEffectiveScore();
         internalScore = baseScore + POINTS_PER_OBSTACLE;
         callbacksRef.current.onScoreChange?.(internalScore);
-        callbacksRef.current.onObstacleCleared?.(internalScore, obstacleState.syllable);
+        callbacksRef.current.onObstacleCleared?.(internalScore, target.syllable);
       };
     }
 
     if (triggerSkipObstacleRef) {
       triggerSkipObstacleRef.current = () => {
-        spawnObstacle();
+        const target = findNearestActiveObstacle();
+        if (target) {
+          removeQueuedObstacle(target);
+        }
+        ensureLookaheadObstacles();
       };
     }
 
     if (instantSpawnRef) {
       instantSpawnRef.current = () => {
-        obstacleState.z = -3.2;
-        obstacleState.hasTriggeredStop = false;
-        obstacleState.isDestroying = false;
-        obstacleState.destroyElapsed = 0;
+        if (activeObstacles.length === 0) {
+          ensureLookaheadObstacles();
+        }
+        const target = findNearestActiveObstacle();
+        if (!target) return;
+
+        const shiftZ = target.z < -3.2 ? -3.2 - target.z : 0;
+        for (const obs of activeObstacles) {
+          if (obs.isDestroying) continue;
+          obs.z += shiftZ;
+          obs.wrapper.position.set(0, 0, obs.z);
+        }
+
+        target.z = -3.2;
+        target.hasTriggeredStop = false;
+        target.isDestroying = false;
+        target.destroyElapsed = 0;
+        target.visual.visible = true;
+        target.visual.scale.set(1, 1, 1);
+        target.visual.position.set(0, 0, 0);
+        target.wrapper.position.set(0, 0, -3.2);
         debrisPool.group.visible = false;
-        activeObstacleVisual.visible = true;
-        activeObstacleVisual.scale.set(1, 1, 1);
-        obstacleWrapper.position.set(0, 0, -3.2);
+        ensureLookaheadObstacles();
       };
     }
 
@@ -453,18 +537,15 @@ export function InfinityRunCanvas({
           enableShadows(gltf.scene);
           obstacleTemplates[syllable] = gltf.scene;
 
-          const oldVisual = obstacleVisualPool[syllable];
-          const wasActive = activeObstacleVisual === oldVisual;
-          if (wasActive) {
-            obstacleWrapper.remove(oldVisual);
-          }
-          disposeObject3D(oldVisual);
-
-          const nextVisual = gltf.scene.clone(true);
-          obstacleVisualPool[syllable] = nextVisual;
-          if (wasActive) {
-            activeObstacleVisual = nextVisual;
-            obstacleWrapper.add(nextVisual);
+          for (const obs of activeObstacles) {
+            if (obs.syllable !== syllable || obs.isDestroying) continue;
+            obs.wrapper.remove(obs.visual);
+            const nextVisual = gltf.scene.clone(true);
+            nextVisual.position.set(0, 0, 0);
+            nextVisual.scale.set(1, 1, 1);
+            nextVisual.visible = true;
+            obs.visual = nextVisual;
+            obs.wrapper.add(nextVisual);
           }
         },
         undefined,
@@ -543,11 +624,13 @@ export function InfinityRunCanvas({
       const activeSpeed = ctrl.trackSpeed ?? getTrackSpeed(effectiveScore);
       const voiceActive = externalVoiceRef.current?.current ?? ctrl.isVoiceActive;
 
+      const nearestObstacle = findNearestActiveObstacle();
+      const hasDestroyingObstacle = activeObstacles.some((obs) => obs.isDestroying);
       const isMoving =
         voiceActive &&
         !ctrl.isPaused &&
-        !obstacleState.hasTriggeredStop &&
-        !obstacleState.isDestroying &&
+        !nearestObstacle?.hasTriggeredStop &&
+        !hasDestroyingObstacle &&
         ctrl.animation == null;
 
       // Update Character animation (GLB mixer or placeholder rig)
@@ -572,16 +655,22 @@ export function InfinityRunCanvas({
       }
 
       // Mode showcase: sembunyikan rintangan & gerakkan kamera mengorbit halus
-      obstacleWrapper.visible = !ctrl.showcaseMode;
+      obstaclesGroup.visible = !ctrl.showcaseMode;
       if (ctrl.showcaseMode) {
         camera.position.x = Math.sin(elapsedTotal * 0.28) * 1.15;
         camera.position.y = 3.05 + Math.sin(elapsedTotal * 0.45) * 0.14;
         camera.lookAt(0, 1.25, -4.5);
       }
 
-      // Move pooled infinite track & active obstacle when running
+      // Move pooled infinite track & queued obstacles when running
       if (isMoving) {
-        const dz = activeSpeed * delta;
+        let dz = activeSpeed * delta;
+        if (!ctrl.showcaseMode && nearestObstacle && !nearestObstacle.hasTriggeredStop) {
+          const maxStepToStop = Math.max(0, OBSTACLE_STOP_Z - nearestObstacle.z);
+          if (dz > maxStepToStop) {
+            dz = maxStepToStop;
+          }
+        }
 
         for (const slot of trackSlots) {
           slot.z += dz;
@@ -598,26 +687,34 @@ export function InfinityRunCanvas({
         }
 
         if (!ctrl.showcaseMode) {
-          obstacleState.z += dz;
-          obstacleWrapper.position.z = obstacleState.z;
-
-          if (obstacleState.z >= OBSTACLE_STOP_Z) {
-            obstacleState.z = OBSTACLE_STOP_Z;
-            obstacleState.hasTriggeredStop = true;
-            obstacleWrapper.position.z = OBSTACLE_STOP_Z;
-            callbacksRef.current.onReachObstacle?.(obstacleState.syllable);
+          for (const obs of activeObstacles) {
+            if (obs.isDestroying) continue;
+            obs.z += dz;
+            obs.wrapper.position.z = obs.z;
           }
+
+          if (nearestObstacle && nearestObstacle.z >= OBSTACLE_STOP_Z - 1e-4) {
+            nearestObstacle.z = OBSTACLE_STOP_Z;
+            nearestObstacle.hasTriggeredStop = true;
+            nearestObstacle.wrapper.position.z = OBSTACLE_STOP_Z;
+            callbacksRef.current.onReachObstacle?.(nearestObstacle.syllable);
+          }
+
+          ensureLookaheadObstacles();
         }
       }
 
       // Animate obstacle destruction & debris explosion
-      if (obstacleState.isDestroying) {
-        obstacleState.destroyElapsed += delta;
-        const t = obstacleState.destroyElapsed;
+      for (let i = activeObstacles.length - 1; i >= 0; i--) {
+        const obs = activeObstacles[i];
+        if (!obs.isDestroying) continue;
+
+        obs.destroyElapsed += delta;
+        const t = obs.destroyElapsed;
 
         if (t < 0.22) {
           const shakeMag = (0.22 - t) * 0.4;
-          activeObstacleVisual.position.set(
+          obs.visual.position.set(
             Math.sin(now * 0.065) * shakeMag,
             Math.cos(now * 0.085) * shakeMag,
             Math.sin(now * 0.105) * shakeMag,
@@ -626,8 +723,8 @@ export function InfinityRunCanvas({
 
         if (t >= 0.15) {
           const shrink = Math.max(0, 1 - (t - 0.15) / 0.3);
-          activeObstacleVisual.scale.set(shrink, shrink, shrink);
-          activeObstacleVisual.visible = shrink > 0.01;
+          obs.visual.scale.set(shrink, shrink, shrink);
+          obs.visual.visible = shrink > 0.01;
         }
 
         for (const d of debrisPool.items) {
@@ -639,8 +736,10 @@ export function InfinityRunCanvas({
         }
 
         if (t >= 0.65) {
+          debrisPool.group.visible = false;
+          removeQueuedObstacle(obs);
           callbacksRef.current.onObstacleDestroyed?.();
-          spawnObstacle();
+          ensureLookaheadObstacles();
         }
       }
 
@@ -722,7 +821,7 @@ export function InfinityRunCanvas({
       disposeObject3D(scene);
       disposeObject3D(characterModel);
       Object.values(obstacleTemplates).forEach((tpl) => disposeObject3D(tpl));
-      Object.values(obstacleVisualPool).forEach((vis) => disposeObject3D(vis));
+      Object.values(placeholderTemplates).forEach((tpl) => disposeObject3D(tpl));
       (Object.keys(trackTemplates) as Season[]).forEach((sKey) => {
         ([1, 2] as const).forEach((v) => {
           disposeObject3D(trackTemplates[sKey][v]);

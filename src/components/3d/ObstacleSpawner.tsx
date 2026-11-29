@@ -1,12 +1,15 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { useFrame } from "@react-three/fiber";
 import { Obstacle } from "./Obstacle";
+import { OBSTACLE_STOP_Z } from "./infinityRunHelpers";
 import {
-  getObstacleSpawnDistance,
+  OBSTACLE_LOOKAHEAD_Z,
   TARGET_SYLLABLES_LIST,
+  getObstacleGap,
+  getObstaclesClearedFromScore,
   type TargetSyllable,
 } from "@/types/gameplay";
 
@@ -16,6 +19,13 @@ interface ActiveObstacle {
   z: number;
   isDestroying: boolean;
   hasTriggeredStop: boolean;
+}
+
+interface ObstacleView {
+  id: number;
+  syllable: TargetSyllable;
+  initialZ: number;
+  isDestroying: boolean;
 }
 
 interface ObstacleSpawnerProps {
@@ -29,6 +39,78 @@ interface ObstacleSpawnerProps {
   onObstacleDestroyed: () => void;
 }
 
+function pickRandomSyllable(): TargetSyllable {
+  const randomIdx = Math.floor(Math.random() * TARGET_SYLLABLES_LIST.length);
+  return TARGET_SYLLABLES_LIST[randomIdx];
+}
+
+function findNearestUncleared(list: ActiveObstacle[]): ActiveObstacle | null {
+  let nearest: ActiveObstacle | null = null;
+  for (const obs of list) {
+    if (obs.isDestroying) continue;
+    if (!nearest || obs.z > nearest.z) {
+      nearest = obs;
+    }
+  }
+  return nearest;
+}
+
+interface QueuedObstacleNodeProps {
+  id: number;
+  syllable: TargetSyllable;
+  initialZ: number;
+  isDestroying: boolean;
+  onMountGroup: (id: number, group: THREE.Group) => void;
+  onUnmountGroup: (id: number) => void;
+  onDestroyComplete: (id: number) => void;
+}
+
+function QueuedObstacleNode({
+  id,
+  syllable,
+  initialZ,
+  isDestroying,
+  onMountGroup,
+  onUnmountGroup,
+  onDestroyComplete,
+}: QueuedObstacleNodeProps) {
+  const groupRef = useRef<THREE.Group>(null);
+  const initialZRef = useRef(initialZ);
+  const onMountRef = useRef(onMountGroup);
+  const onUnmountRef = useRef(onUnmountGroup);
+
+  useEffect(() => {
+    onMountRef.current = onMountGroup;
+    onUnmountRef.current = onUnmountGroup;
+  }, [onMountGroup, onUnmountGroup]);
+
+  // Set initial Z once on mount so parent React re-renders never reset animated group.position.z
+  useLayoutEffect(() => {
+    const el = groupRef.current;
+    if (!el) return;
+    el.position.set(0, 0, initialZRef.current);
+    onMountRef.current(id, el);
+    return () => {
+      onUnmountRef.current(id);
+    };
+  }, [id]);
+
+  const handleComplete = useCallback(() => {
+    onDestroyComplete(id);
+  }, [id, onDestroyComplete]);
+
+  return (
+    <group ref={groupRef}>
+      <Obstacle
+        syllable={syllable}
+        position={[0, 0, 0]}
+        isDestroying={isDestroying}
+        onDestroyComplete={handleComplete}
+      />
+    </group>
+  );
+}
+
 export function ObstacleSpawner({
   isRunning,
   speed = 10,
@@ -39,7 +121,7 @@ export function ObstacleSpawner({
   instantSpawnRef,
   onObstacleDestroyed,
 }: ObstacleSpawnerProps) {
-  const obstacleGroupRef = useRef<THREE.Group>(null);
+  const groupRefs = useRef<Map<number, THREE.Group>>(new Map());
   const nextIdRef = useRef(1);
   const scoreRef = useRef(score);
 
@@ -47,77 +129,130 @@ export function ObstacleSpawner({
     scoreRef.current = score;
   }, [score]);
 
-  // Active obstacle state
-  const [obstacle, setObstacle] = useState<ActiveObstacle | null>(null);
-  const obstacleRef = useRef<ActiveObstacle | null>(null);
+  // Separate mutable queue ref from immutable React view snapshots for React 19 lint cleanliness
+  const [obstacles, setObstacles] = useState<ObstacleView[]>([]);
+  const queueRef = useRef<ActiveObstacle[]>([]);
 
-  // Synchronize ref with state
-  useEffect(() => {
-    obstacleRef.current = obstacle;
-  }, [obstacle]);
+  // Populates upcoming obstacles ahead along the track up to OBSTACLE_LOOKAHEAD_Z
+  const ensureLookaheadQueue = useCallback((list: ActiveObstacle[]): boolean => {
+    const cleared = getObstaclesClearedFromScore(scoreRef.current);
+    let hasAny = false;
+    let furthestZ = 0;
+    let unclearedCount = 0;
 
-  // Spawner function: picks random syllable and positions it at spawn distance ahead
-  const spawnNewObstacle = useCallback((customZ?: number) => {
-    const randomIdx = Math.floor(Math.random() * TARGET_SYLLABLES_LIST.length);
-    const syllable = TARGET_SYLLABLES_LIST[randomIdx];
-    const spawnZ = customZ ?? -getObstacleSpawnDistance(scoreRef.current);
-
-    const newObstacle: ActiveObstacle = {
-      id: nextIdRef.current++,
-      syllable,
-      z: spawnZ,
-      isDestroying: false,
-      hasTriggeredStop: false,
-    };
-
-    setObstacle(newObstacle);
-    obstacleRef.current = newObstacle;
-
-    if (obstacleGroupRef.current) {
-      obstacleGroupRef.current.position.z = spawnZ;
+    for (const obs of list) {
+      if (!obs.isDestroying) {
+        unclearedCount++;
+      }
+      if (!hasAny || obs.z < furthestZ) {
+        furthestZ = obs.z;
+        hasAny = true;
+      }
     }
+
+    let changed = false;
+
+    if (!hasAny) {
+      const firstSpawnZ = -getObstacleGap(cleared, true);
+      list.push({
+        id: nextIdRef.current++,
+        syllable: pickRandomSyllable(),
+        z: firstSpawnZ,
+        isDestroying: false,
+        hasTriggeredStop: false,
+      });
+      furthestZ = firstSpawnZ;
+      unclearedCount = 1;
+      changed = true;
+    }
+
+    while (furthestZ > OBSTACLE_LOOKAHEAD_Z) {
+      const nextGap = getObstacleGap(cleared + unclearedCount, true);
+      const nextSpawnZ = furthestZ - nextGap;
+      list.push({
+        id: nextIdRef.current++,
+        syllable: pickRandomSyllable(),
+        z: nextSpawnZ,
+        isDestroying: false,
+        hasTriggeredStop: false,
+      });
+      furthestZ = nextSpawnZ;
+      unclearedCount++;
+      changed = true;
+    }
+
+    return changed;
   }, []);
 
-  // Initial spawn on mount only (do not re-spawn when score updates during destruction)
-  useEffect(() => {
-    spawnNewObstacle();
-  }, [spawnNewObstacle]);
+  const syncQueueState = useCallback(() => {
+    ensureLookaheadQueue(queueRef.current);
+    setObstacles(
+      queueRef.current.map((obs) => ({
+        id: obs.id,
+        syllable: obs.syllable,
+        initialZ: obs.z,
+        isDestroying: obs.isDestroying,
+      })),
+    );
+  }, [ensureLookaheadQueue]);
 
-  // Expose function to trigger correct answer destruction, skip obstacle, and debug spawn
+  // Initial lookahead queue population on mount
+  useEffect(() => {
+    const rafId = requestAnimationFrame(() => {
+      if (queueRef.current.length === 0) {
+        syncQueueState();
+      }
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [syncQueueState]);
+
+  // Expose imperative actions targeting the nearest active obstacle in the queue
   useEffect(() => {
     triggerCorrectAnswerRef.current = () => {
-      const cur = obstacleRef.current;
-      if (!cur || cur.isDestroying) return;
+      const nearest = findNearestUncleared(queueRef.current);
+      if (!nearest) return;
 
-      const updated: ActiveObstacle = {
-        ...cur,
-        isDestroying: true,
-      };
-      setObstacle(updated);
-      obstacleRef.current = updated;
+      nearest.isDestroying = true;
+      syncQueueState();
     };
 
-    // Skip current obstacle when player fails twice (lewati rintangan)
     if (triggerSkipObstacleRef) {
       triggerSkipObstacleRef.current = () => {
-        spawnNewObstacle();
+        const nearest = findNearestUncleared(queueRef.current);
+        if (nearest) {
+          queueRef.current = queueRef.current.filter((obs) => obs.id !== nearest.id);
+          groupRefs.current.delete(nearest.id);
+        }
+        syncQueueState();
       };
     }
 
-    // Expose debug shortcut to bring obstacle to 3.2m immediately
     instantSpawnRef.current = () => {
-      const cur = obstacleRef.current;
-      if (!cur) {
-        spawnNewObstacle(-3.2);
-      } else {
-        cur.z = -3.2;
-        cur.hasTriggeredStop = false;
-        cur.isDestroying = false;
-        setObstacle({ ...cur });
-        if (obstacleGroupRef.current) {
-          obstacleGroupRef.current.position.z = -3.2;
+      if (queueRef.current.length === 0) {
+        ensureLookaheadQueue(queueRef.current);
+      }
+      const nearest = findNearestUncleared(queueRef.current);
+      if (!nearest) return;
+
+      const shiftZ = nearest.z < -3.2 ? -3.2 - nearest.z : 0;
+      for (const obs of queueRef.current) {
+        if (obs.isDestroying) continue;
+        obs.z += shiftZ;
+        const group = groupRefs.current.get(obs.id);
+        if (group) {
+          group.position.z = obs.z;
         }
       }
+
+      nearest.z = -3.2;
+      nearest.hasTriggeredStop = false;
+      nearest.isDestroying = false;
+      const nearestGroup = groupRefs.current.get(nearest.id);
+      if (nearestGroup) {
+        nearestGroup.position.z = -3.2;
+      }
+
+      syncQueueState();
     };
 
     return () => {
@@ -127,47 +262,90 @@ export function ObstacleSpawner({
       }
       instantSpawnRef.current = null;
     };
-  }, [spawnNewObstacle, triggerCorrectAnswerRef, triggerSkipObstacleRef, instantSpawnRef]);
+  }, [
+    ensureLookaheadQueue,
+    syncQueueState,
+    triggerCorrectAnswerRef,
+    triggerSkipObstacleRef,
+    instantSpawnRef,
+  ]);
 
   useFrame((_, delta) => {
-    const cur = obstacleRef.current;
-    if (!cur || !obstacleGroupRef.current) return;
+    const list = queueRef.current;
+    if (!isRunning || list.length === 0) return;
+
+    const nearest = findNearestUncleared(list);
+    const hasDestroying = list.some((obs) => obs.isDestroying);
+    if (!nearest || nearest.hasTriggeredStop || hasDestroying) return;
 
     const safeDelta = Math.min(delta, 0.1);
+    const maxStep = Math.max(0, OBSTACLE_STOP_Z - nearest.z);
+    const dz = Math.min(speed * safeDelta, maxStep);
 
-    // If running and not yet stopped at prompt: move obstacle toward player (+Z)
-    if (isRunning && !cur.hasTriggeredStop && !cur.isDestroying) {
-      cur.z += speed * safeDelta;
-      obstacleGroupRef.current.position.z = cur.z;
-
-      // Detection at ~3 meters in front of character (character at z = 0, obstacle at z >= -3.0)
-      if (cur.z >= -3.0) {
-        cur.z = -3.0; // Snap cleanly at 3 meters
-        cur.hasTriggeredStop = true;
-        obstacleGroupRef.current.position.z = -3.0;
-        setObstacle({ ...cur });
-        onReachObstacle(cur.syllable);
+    const nextQueue = list.map((obs) => {
+      if (obs.isDestroying) return obs;
+      const nextZ = obs.z + dz;
+      const group = groupRefs.current.get(obs.id);
+      if (group) {
+        group.position.z = nextZ;
       }
+      return { ...obs, z: nextZ };
+    });
+
+    queueRef.current = nextQueue;
+    const updatedNearest = findNearestUncleared(nextQueue);
+
+    if (updatedNearest && updatedNearest.z >= OBSTACLE_STOP_Z - 1e-4) {
+      updatedNearest.z = OBSTACLE_STOP_Z;
+      updatedNearest.hasTriggeredStop = true;
+      const nearestGroup = groupRefs.current.get(updatedNearest.id);
+      if (nearestGroup) {
+        nearestGroup.position.z = OBSTACLE_STOP_Z;
+      }
+      onReachObstacle(updatedNearest.syllable);
+    } else if (ensureLookaheadQueue(nextQueue)) {
+      syncQueueState();
     }
   });
 
-  const handleDestroyComplete = () => {
-    onObstacleDestroyed();
-    // Spawn the next obstacle ahead based on updated intensity
-    spawnNewObstacle();
-  };
+  const handleMountGroup = useCallback((id: number, group: THREE.Group) => {
+    const latest = queueRef.current.find((obs) => obs.id === id);
+    if (latest) {
+      group.position.z = latest.z;
+    }
+    groupRefs.current.set(id, group);
+  }, []);
 
-  if (!obstacle) return null;
+  const handleUnmountGroup = useCallback((id: number) => {
+    groupRefs.current.delete(id);
+  }, []);
+
+  const handleDestroyComplete = useCallback(
+    (destroyedId: number) => {
+      queueRef.current = queueRef.current.filter((obs) => obs.id !== destroyedId);
+      groupRefs.current.delete(destroyedId);
+      onObstacleDestroyed();
+      syncQueueState();
+    },
+    [onObstacleDestroyed, syncQueueState],
+  );
+
+  if (obstacles.length === 0) return null;
 
   return (
-    <group ref={obstacleGroupRef} position={[0, 0, obstacle.z]}>
-      <Obstacle
-        key={obstacle.id}
-        syllable={obstacle.syllable}
-        position={[0, 0, 0]}
-        isDestroying={obstacle.isDestroying}
-        onDestroyComplete={handleDestroyComplete}
-      />
-    </group>
+    <>
+      {obstacles.map((obs) => (
+        <QueuedObstacleNode
+          key={obs.id}
+          id={obs.id}
+          syllable={obs.syllable}
+          initialZ={obs.initialZ}
+          isDestroying={obs.isDestroying}
+          onMountGroup={handleMountGroup}
+          onUnmountGroup={handleUnmountGroup}
+          onDestroyComplete={handleDestroyComplete}
+        />
+      ))}
+    </>
   );
 }

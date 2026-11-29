@@ -9,6 +9,14 @@ export const TARGET_SYLLABLES_LIST: readonly TargetSyllable[] = ["BU", "MA", "PA
 export const POINTS_PER_OBSTACLE = 50;
 export const INTENSITY_STEP_SCORE = 500;
 
+// Konstanta penskalaan progresif jarak rintangan per rintangan terlewati
+export const INITIAL_OBSTACLE_GAP = 28; // meter pada 0 rintangan terlewati
+export const GAP_REDUCTION_PER_CLEAR = 1.0; // meter lebih rapat setiap rintangan berhasil dilewati
+export const MIN_OBSTACLE_GAP = 10; // batas aman minimum (meter) agar tetap ada ruang lari VAD & zona berhenti ~3m
+export const OBSTACLE_GAP_VARIANCE = 1.0; // variasi organik +-1.0m (selalu di-clamp >= MIN_OBSTACLE_GAP)
+export const OBSTACLE_LOOKAHEAD_Z = -65; // batas horizon lookahead rintangan ke depan (-Z)
+export const OBSTACLES_PER_INTENSITY_LEVEL = 3; // naik level intensitas setiap 3 rintangan terlewati
+
 export const VOICE_GUIDE_PATHS: Record<TargetSyllable, string> = {
   BU: "/sounds/voice_bu.mp3",
   MA: "/sounds/voice_ma.mp3",
@@ -21,7 +29,6 @@ export interface SyllableGuideInfo {
   label: string;
   mouthClip: TargetSyllable;
   articulationTip: string;
-  phoneticDescription: string;
 }
 
 export const SYLLABLE_GUIDE_DATA: Record<TargetSyllable, SyllableGuideInfo> = {
@@ -29,29 +36,25 @@ export const SYLLABLE_GUIDE_DATA: Record<TargetSyllable, SyllableGuideInfo> = {
     syllable: "BU",
     label: "BU",
     mouthClip: "BU",
-    articulationTip: "Rapatkan kedua bibir hingga tertutup sempurna, tahan sedikit udara di rongga mulut, lalu lepaskan dengan suara vokal bulat 'U'.",
-    phoneticDescription: "Konsonan bilabial bersuara [b] diikuti vokal belakang bundar [u].",
+    articulationTip: "Rapatkan kedua bibir, lalu ucapkan 'BU' dengan suara bulat.",
   },
   MA: {
     syllable: "MA",
     label: "MA",
     mouthClip: "MA",
-    articulationTip: "Rapatkan kedua bibir dan biarkan udara mengalir keluar melalui hidung (nasal), lalu buka mulut lebar-lebar dengan vokal 'A'.",
-    phoneticDescription: "Konsonan bilabial nasal [m] diikuti vokal terbuka tengah [a].",
+    articulationTip: "Rapatkan bibir lembut, lalu ucapkan 'MA' perlahan.",
   },
   PA: {
     syllable: "PA",
     label: "PA",
     mouthClip: "PA",
-    articulationTip: "Katupkan kedua bibir rapat tanpa suara pita suara (tak bersuara), lalu lepaskan letupan udara yang kuat dan buka dengan vokal 'A'.",
-    phoneticDescription: "Konsonan bilabial letup tak bersuara [p] diikuti vokal terbuka tengah [a].",
+    articulationTip: "Rapatkan kedua bibir, lalu ucapkan 'PA' dengan cepat.",
   },
   TI: {
     syllable: "TI",
     label: "TI",
     mouthClip: "TI",
-    articulationTip: "Sentuhkan ujung lidah ke gusi atas di belakang gigi seri atas, lepaskan letupan udara, lalu tarik sudut bibir ke samping untuk vokal 'I'.",
-    phoneticDescription: "Konsonan alveolar letup tak bersuara [t] diikuti vokal depan tertutup [i].",
+    articulationTip: "Tempel ujung lidah di belakang gigi atas, lalu ucapkan 'TI'.",
   },
 };
 
@@ -69,42 +72,55 @@ export function getSeasonFromScore(score: number): Season {
 }
 
 /**
- * Level intensitas meningkat setiap kelipatan 500 poin (Lv 1, Lv 2, Lv 3, Lv 4+)
+ * Konversi skor (+50 PTS/rintangan) ke jumlah rintangan yang sudah dilewati.
+ */
+export function getObstaclesClearedFromScore(score: number): number {
+  if (!Number.isFinite(score) || score <= 0) return 0;
+  return Math.floor(score / POINTS_PER_OBSTACLE);
+}
+
+/**
+ * Level intensitas meningkat halus setiap 3 rintangan berhasil dilewati (Lv 1, Lv 2, Lv 3, ...).
+ */
+export function getIntensityLevelFromCleared(obstaclesCleared: number): number {
+  const safeCleared = Number.isFinite(obstaclesCleared) ? Math.max(0, obstaclesCleared) : 0;
+  return Math.floor(safeCleared / OBSTACLES_PER_INTENSITY_LEVEL) + 1;
+}
+
+/**
+ * Level intensitas meningkat progresif berdasarkan skor / jumlah rintangan terlewati.
  */
 export function getIntensityLevel(score: number): number {
-  return Math.floor(score / 500) + 1;
+  return getIntensityLevelFromCleared(getObstaclesClearedFromScore(score));
 }
 
 /**
- * Jarak antar rintangan semakin rapat seiring eskalasi intensitas (meter ke depan -Z)
+ * Menghitung jarak antar rintangan (meter) berdasarkan jumlah rintangan terlewati:
+ * currentGap = max(MIN_OBSTACLE_GAP, INITIAL_OBSTACLE_GAP - obstaclesCleared * GAP_REDUCTION_PER_CLEAR)
+ */
+export function getObstacleGap(obstaclesCleared: number, withVariance = false): number {
+  const safeCleared = Number.isFinite(obstaclesCleared) ? Math.max(0, obstaclesCleared) : 0;
+  const baseGap = Math.max(
+    MIN_OBSTACLE_GAP,
+    INITIAL_OBSTACLE_GAP - safeCleared * GAP_REDUCTION_PER_CLEAR,
+  );
+  if (!withVariance) return baseGap;
+
+  const variance = (Math.random() * 2 - 1) * OBSTACLE_GAP_VARIANCE;
+  return Math.max(MIN_OBSTACLE_GAP, baseGap + variance);
+}
+
+/**
+ * Jarak spawn rintangan (meter ke depan -Z) diturunkan langsung dari skor sesi aktif.
  */
 export function getObstacleSpawnDistance(score: number): number {
-  const level = getIntensityLevel(score);
-  switch (level) {
-    case 1:
-      return 42; // Jarak nyaman untuk awal
-    case 2:
-      return 34; // Mulai menantang
-    case 3:
-      return 28; // Cepat & rapat
-    default:
-      return 22; // Intensitas tinggi (>= 1500)
-  }
+  return getObstacleGap(getObstaclesClearedFromScore(score), false);
 }
 
 /**
- * Kecepatan lintasan meningkat bertahap setiap kelipatan 500 poin (m/s)
+ * Kecepatan lintasan meningkat halus seiring naiknya level intensitas (maks 14.5 m/s).
  */
 export function getTrackSpeed(score: number): number {
   const level = getIntensityLevel(score);
-  switch (level) {
-    case 1:
-      return 10;
-    case 2:
-      return 11.5;
-    case 3:
-      return 13;
-    default:
-      return 14.5;
-  }
+  return Math.min(14.5, 10 + (level - 1) * 0.65);
 }

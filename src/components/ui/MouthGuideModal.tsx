@@ -7,7 +7,7 @@ import {
   VOICE_GUIDE_PATHS,
   type TargetSyllable,
 } from "@/types/gameplay";
-import { AlertCircle, RotateCcw, Sparkles, Volume2 } from "lucide-react";
+import { ArrowRight, Volume2 } from "lucide-react";
 
 interface MouthGuideModalProps {
   isOpen: boolean;
@@ -34,36 +34,39 @@ export function MouthGuideModal({
     isOpenRef.current = isOpen;
   }, [isOpen]);
 
-  const stopVoiceGuide = useCallback((resetState = true) => {
-    if (autoplayTimerRef.current) {
-      clearTimeout(autoplayTimerRef.current);
-      autoplayTimerRef.current = null;
-    }
-
-    const audio = voiceAudioRef.current;
-    if (audio) {
-      voiceAudioRef.current = null;
-      audio.onended = null;
-      audio.onerror = null;
-      audio.pause();
-      audio.currentTime = 0;
-    }
-
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {
-        // Abaikan error speechSynthesis saat cleanup
+  const stopVoiceGuide = useCallback(
+    (resetState = true) => {
+      if (autoplayTimerRef.current) {
+        clearTimeout(autoplayTimerRef.current);
+        autoplayTimerRef.current = null;
       }
-    }
 
-    // Hentikan juga Fail.mp3 jika masih berbunyi saat diputar ulang / modal ditutup
-    onStopFailSfx?.();
+      const audio = voiceAudioRef.current;
+      if (audio) {
+        voiceAudioRef.current = null;
+        audio.onended = null;
+        audio.onerror = null;
+        audio.pause();
+        audio.currentTime = 0;
+      }
 
-    if (resetState) {
-      setIsPlayingVoice(false);
-    }
-  }, [onStopFailSfx]);
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // Abaikan error speechSynthesis saat cleanup
+        }
+      }
+
+      // Hentikan juga Fail.mp3 jika masih berbunyi saat diputar ulang / modal ditutup
+      onStopFailSfx?.();
+
+      if (resetState) {
+        setIsPlayingVoice(false);
+      }
+    },
+    [onStopFailSfx],
+  );
 
   const speakFallback = useCallback((target: TargetSyllable) => {
     if (
@@ -136,7 +139,7 @@ export function MouthGuideModal({
       });
   }, [speakFallback, stopVoiceGuide, syllable]);
 
-  // Putar otomatis ~300ms setelah modal terbuka; stop & reset total saat ditutup/unmount
+  // Putar otomatis ~700ms setelah modal terbuka; stop & reset total saat ditutup/unmount
   useEffect(() => {
     if (!isOpen) return;
 
@@ -157,7 +160,7 @@ export function MouthGuideModal({
 
   if (!isOpen) return null;
 
-  const info = SYLLABLE_GUIDE_DATA[syllable];
+  const cue = SYLLABLE_GUIDE_DATA[syllable].articulationTip;
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 p-4 bg-slate-900/25 backdrop-blur-[2px] animate-in fade-in duration-200 select-none">
@@ -167,72 +170,56 @@ export function MouthGuideModal({
         className="w-full max-w-[380px] h-[220px] sm:h-[260px]"
       />
 
-      {/* Area Bawah: Kartu Teks Kompak */}
-      <div className="w-full max-w-md rounded-2xl border-2 border-amber-400 bg-white/95 p-4 shadow-2xl flex flex-col gap-3">
-        {/* Baris Header Kompak */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-amber-100 flex items-center justify-center border border-amber-300 shrink-0">
-              <AlertCircle className="w-5 h-5 text-amber-600" />
-            </div>
-            <div>
-              <span className="text-[10px] font-black uppercase tracking-wider text-amber-700 bg-amber-100/90 px-2 py-0.5 rounded-full border border-amber-300">
-                Peringatan Pertama
-              </span>
-              <h3 className="text-base font-black text-sky-950 leading-tight mt-0.5">
-                Yuk Perbaiki Artikulasi!
-              </h3>
-            </div>
+      {/* Area Bawah: Frosted Tactile Card Selaras Homepage */}
+      <div className="w-full max-w-[400px] rounded-[28px] bg-white/90 backdrop-blur-md p-5 shadow-[0_18px_40px_rgba(15,23,42,0.18)] border border-white/80">
+        {/* Compact Header Row */}
+        <div className="flex items-center justify-between gap-3 mb-3.5">
+          <div>
+            <p className="text-[11px] font-extrabold tracking-wider text-emerald-600 uppercase">
+              COBA LAGI
+            </p>
+            <h3 className="font-[family-name:var(--font-fredoka)] text-xl font-extrabold text-slate-900 leading-tight">
+              Ucapkan &ldquo;{syllable}&rdquo;
+            </h3>
           </div>
 
-          <span className="text-xs font-black px-2.5 py-1 rounded-xl bg-amber-100 text-amber-800 border border-amber-300 uppercase shrink-0 shadow-xs">
-            Klip: {syllable}
+          <span className="rounded-full bg-amber-100/90 px-3 py-1 text-xs font-bold text-amber-800 shrink-0">
+            Nyawa Aman
           </span>
         </div>
 
-        {/* Kotak Panduan Posisi Bibir & Lidah */}
-        <div className="p-3 rounded-xl bg-amber-50/80 border border-amber-200 flex flex-col gap-1 text-xs">
-          <div className="flex items-center gap-1.5 font-extrabold text-amber-800 uppercase tracking-wide">
-            <Sparkles className="w-3.5 h-3.5 text-amber-500 fill-amber-400" />
-            <span>Panduan Posisi Bibir &amp; Lidah ({info.label})</span>
-          </div>
-          <p className="font-medium text-sky-950 leading-snug">
-            {info.articulationTip}
+        {/* Single-Line Tip Box (mirror CARA UCAP homepage) */}
+        <div className="rounded-2xl bg-white p-3.5 shadow-[0_2px_10px_rgba(15,23,42,0.04)] border border-slate-100 mb-4">
+          <p className="text-[11px] font-extrabold tracking-wider text-emerald-600 uppercase">
+            CARA UCAP &ldquo;{syllable}&rdquo;
           </p>
-          <p className="text-[11px] text-sky-700 italic border-t border-amber-200/60 pt-1 mt-0.5">
-            {info.phoneticDescription}
+          <p className="mt-1 text-sm font-medium text-slate-700 leading-snug">
+            {cue}
           </p>
         </div>
 
-        {/* Teks Pengingat Nyawa Aman */}
-        <p className="text-center text-[11px] font-bold text-sky-700">
-          🛡️ Nyawa Anda belum berkurang. Perhatikan contoh lalu coba lagi!
-        </p>
-
-        {/* Tombol Dengar Contoh & Siap, Coba Lagi! */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        {/* Two Tactile 3D Buttons Side-by-Side */}
+        <div className="grid grid-cols-2 gap-3">
           <button
             type="button"
             onClick={playVoiceGuide}
-            className={`w-full py-2.5 px-4 rounded-xl font-black text-sm shadow-md transition-all flex items-center justify-center gap-2 border-2 active:scale-95 ${
-              isPlayingVoice
-                ? "bg-sky-500 text-white border-sky-300 shadow-sky-400/40"
-                : "bg-sky-100 hover:bg-sky-200 text-sky-900 border-sky-300"
-            }`}
+            className="bg-[#F3F5F4] hover:bg-white text-slate-800 font-bold rounded-2xl py-3 px-4 border-b-4 border-slate-300/80 shadow-sm active:border-b-0 active:translate-y-1 transition-all flex items-center justify-center gap-2 cursor-pointer"
           >
             <Volume2
-              className={`w-4 h-4 ${isPlayingVoice ? "animate-pulse" : ""}`}
+              className={`w-4 h-4 text-emerald-600 ${
+                isPlayingVoice ? "animate-pulse" : ""
+              }`}
             />
-            <span>{isPlayingVoice ? "Memutar Suara..." : "Dengar Contoh"}</span>
+            <span>{isPlayingVoice ? "Memutar..." : "Dengar"}</span>
           </button>
 
           <button
             type="button"
             onClick={handleRetryClick}
-            className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600 text-sky-950 font-black text-sm shadow-md shadow-amber-400/30 hover:brightness-105 active:scale-95 transition-all flex items-center justify-center gap-2 border border-amber-400"
+            className="bg-gradient-to-b from-emerald-400 to-teal-500 hover:from-emerald-300 hover:to-teal-400 text-white font-bold rounded-2xl py-3 px-4 border-b-4 border-teal-700 shadow-[0_6px_16px_rgba(16,185,129,0.35)] active:border-b-0 active:translate-y-1 transition-all flex items-center justify-center gap-2 cursor-pointer"
           >
-            <RotateCcw className="w-4 h-4" />
-            <span>Siap, Coba Lagi!</span>
+            <span>Coba Lagi</span>
+            <ArrowRight className="w-4 h-4" />
           </button>
         </div>
       </div>
