@@ -43,7 +43,7 @@ const InfinityRunCanvas = dynamic(
   },
 );
 
-const PRE_ROLL_MAX_SAMPLES = 2400; // ~150ms di 16kHz agar konsonan awal tidak terpotong
+const PRE_ROLL_MAX_SAMPLES = 5600; // ~350ms di 16kHz agar konsonan awal (terutama /m/) tidak terpotong
 const GRACE_PERIOD_MS = 600; // Jeda 600ms setelah berhenti agar sisa napas lari tidak langsung dinilai
 const GRACE_AFTER_GUIDE_MS = 500; // Jeda 500ms setelah modal panduan ditutup agar gema suara contoh tidak bocor ke AI
 
