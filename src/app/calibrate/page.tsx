@@ -258,33 +258,30 @@ export default function CalibratePage() {
         <div className="flex flex-col items-center text-center gap-3">
           <div className="relative w-28 h-28 flex items-center justify-center">
             <div
-              className={`absolute inset-2 rounded-full transition-transform duration-75 ${
-                phase === "step1_silence"
+              className={`absolute inset-2 rounded-full transition-transform duration-75 ${phase === "step1_silence"
                   ? "bg-amber-400/20"
                   : isOverThreshold
                     ? "bg-emerald-400/25"
                     : "bg-sky-400/20"
-              }`}
+                }`}
               style={{ transform: `scale(${outerWaveScale})` }}
             />
             <div
-              className={`absolute inset-4 rounded-full transition-transform duration-75 ${
-                phase === "step1_silence"
+              className={`absolute inset-4 rounded-full transition-transform duration-75 ${phase === "step1_silence"
                   ? "bg-amber-400/35"
                   : isOverThreshold
                     ? "bg-emerald-400/40"
                     : "bg-sky-400/30"
-              }`}
+                }`}
               style={{ transform: `scale(${waveScale})` }}
             />
             <div
-              className={`relative z-10 w-16 h-16 rounded-full border border-white/80 shadow-md flex items-center justify-center transition-colors ${
-                micStatus === "denied" || micStatus === "error"
+              className={`relative z-10 w-16 h-16 rounded-full border border-white/80 shadow-md flex items-center justify-center transition-colors ${micStatus === "denied" || micStatus === "error"
                   ? "bg-rose-50"
                   : phase === "step2_vocal"
                     ? "bg-gradient-to-b from-[#34D399] to-[#059669] text-white"
                     : "bg-white text-[#0284C7]"
-              }`}
+                }`}
             >
               {micStatus === "denied" || micStatus === "error" ? (
                 <MicOff className="w-7 h-7 text-rose-500" />
@@ -308,26 +305,24 @@ export default function CalibratePage() {
         {/* 2 Tahap Langkah */}
         <div className="grid grid-cols-2 gap-3">
           <div
-            className={`p-3.5 rounded-2xl border transition-all flex items-center gap-2.5 ${
-              phase === "step1_silence"
+            className={`p-3.5 rounded-2xl border transition-all flex items-center gap-2.5 ${phase === "step1_silence"
                 ? "bg-amber-50/90 border-amber-300 shadow-sm"
                 : phase === "step2_ready" ||
-                    phase === "step2_vocal" ||
-                    phase === "complete"
+                  phase === "step2_vocal" ||
+                  phase === "complete"
                   ? "bg-emerald-50/80 border-emerald-200"
                   : "bg-stone-100/60 border-white/80"
-            }`}
+              }`}
           >
             <VolumeX
-              className={`w-5 h-5 shrink-0 ${
-                phase === "step1_silence"
+              className={`w-5 h-5 shrink-0 ${phase === "step1_silence"
                   ? "text-amber-600"
                   : phase === "step2_ready" ||
-                      phase === "step2_vocal" ||
-                      phase === "complete"
+                    phase === "step2_vocal" ||
+                    phase === "complete"
                     ? "text-[#059669]"
                     : "text-stone-400"
-              }`}
+                }`}
             />
             <div className="text-left">
               <div className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
@@ -340,22 +335,20 @@ export default function CalibratePage() {
           </div>
 
           <div
-            className={`p-3.5 rounded-2xl border transition-all flex items-center gap-2.5 ${
-              phase === "step2_vocal" || phase === "step2_ready"
+            className={`p-3.5 rounded-2xl border transition-all flex items-center gap-2.5 ${phase === "step2_vocal" || phase === "step2_ready"
                 ? "bg-emerald-50/90 border-emerald-300 shadow-sm"
                 : phase === "complete"
                   ? "bg-emerald-50/80 border-emerald-200"
                   : "bg-stone-100/60 border-white/80"
-            }`}
+              }`}
           >
             <Volume2
-              className={`w-5 h-5 shrink-0 ${
-                phase === "step2_vocal" ||
-                phase === "step2_ready" ||
-                phase === "complete"
+              className={`w-5 h-5 shrink-0 ${phase === "step2_vocal" ||
+                  phase === "step2_ready" ||
+                  phase === "complete"
                   ? "text-[#059669]"
                   : "text-stone-400"
-              }`}
+                }`}
             />
             <div className="text-left">
               <div className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
@@ -384,31 +377,29 @@ export default function CalibratePage() {
             >
               <span>Info Sensor</span>
               <ChevronDown
-                className={`w-3 h-3 transition-transform ${
-                  showSensorInfo ? "rotate-180" : ""
-                }`}
+                className={`w-3 h-3 transition-transform ${showSensorInfo ? "rotate-180" : ""
+                  }`}
               />
             </button>
           </div>
 
           <div className="relative w-full h-4 rounded-xl bg-stone-200/70 overflow-hidden">
             <div
-              className={`h-full transition-all duration-75 rounded-l-xl ${
-                phase === "step1_silence"
+              className={`h-full transition-all duration-75 rounded-l-xl ${phase === "step1_silence"
                   ? "bg-gradient-to-r from-amber-300 to-amber-500"
                   : "bg-gradient-to-r from-[#34D399] to-[#059669]"
-              }`}
+                }`}
               style={{ width: `${meterPercent}%` }}
             />
             {(phase === "step2_ready" ||
               phase === "step2_vocal" ||
               phase === "complete") && (
-              <div
-                className="absolute top-0 bottom-0 w-0.5 bg-rose-500 z-10"
-                style={{ left: `${thresholdPercent}%` }}
-                title="Garis batas suara"
-              />
-            )}
+                <div
+                  className="absolute top-0 bottom-0 w-0.5 bg-rose-500 z-10"
+                  style={{ left: `${thresholdPercent}%` }}
+                  title="Garis batas suara"
+                />
+              )}
           </div>
 
           {showSensorInfo && (
