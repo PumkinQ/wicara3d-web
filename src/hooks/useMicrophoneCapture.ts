@@ -76,8 +76,9 @@ export function useMicrophoneCapture({ onAudioFrame }: UseMicrophoneCaptureOptio
   const scriptNodeRef = useRef<ScriptProcessorNode | null>(null);
   const muteGainRef = useRef<GainNode | null>(null);
   const isStartingRef = useRef(false);
+  const startSeqRef = useRef(0);
 
-  const stopMic = useCallback(() => {
+  const cleanupAudioNodes = useCallback(() => {
     try {
       if (workletNodeRef.current) {
         workletNodeRef.current.port.onmessage = null;
@@ -108,8 +109,15 @@ export function useMicrophoneCapture({ onAudioFrame }: UseMicrophoneCaptureOptio
     } catch {
       // Abaikan error pembersihan saat unmount
     }
-    isStartingRef.current = false;
   }, []);
+
+  const stopMic = useCallback(() => {
+    startSeqRef.current += 1;
+    cleanupAudioNodes();
+    isStartingRef.current = false;
+    setStatus("idle");
+    setErrorMessage(null);
+  }, [cleanupAudioNodes]);
 
   const startMic = useCallback(async (): Promise<boolean> => {
     if (typeof window === "undefined" || !navigator?.mediaDevices?.getUserMedia) {
@@ -120,14 +128,18 @@ export function useMicrophoneCapture({ onAudioFrame }: UseMicrophoneCaptureOptio
 
     if (isStartingRef.current) return false;
     isStartingRef.current = true;
-    stopMic();
+    const currentSeq = ++startSeqRef.current;
+
+    cleanupAudioNodes();
     setStatus("requesting");
     setErrorMessage(null);
 
+    let localStream: MediaStream | null = null;
+    let localCtx: AudioContext | null = null;
+
     try {
-      let stream: MediaStream;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
+        localStream = await navigator.mediaDevices.getUserMedia({
           audio: {
             channelCount: 1,
             echoCancellation: true,
@@ -137,67 +149,85 @@ export function useMicrophoneCapture({ onAudioFrame }: UseMicrophoneCaptureOptio
         });
       } catch {
         // Fallback ke constraint standar jika device menolak constraint khusus
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
       }
-      streamRef.current = stream;
+
+      if (startSeqRef.current !== currentSeq) {
+        localStream.getTracks().forEach((track) => track.stop());
+        return false;
+      }
+      streamRef.current = localStream;
 
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
 
-      let ctx: AudioContext;
       try {
-        ctx = new AudioCtx({ sampleRate: TARGET_SAMPLE_RATE });
+        localCtx = new AudioCtx({ sampleRate: TARGET_SAMPLE_RATE });
       } catch {
-        ctx = new AudioCtx();
+        localCtx = new AudioCtx();
       }
-      if (ctx.state === "suspended") {
-        await ctx.resume();
+      if (localCtx.state === "suspended") {
+        await localCtx.resume();
       }
-      audioCtxRef.current = ctx;
-      setActualSampleRate(ctx.sampleRate);
 
-      const source = ctx.createMediaStreamSource(stream);
+      if (startSeqRef.current !== currentSeq) {
+        localStream.getTracks().forEach((track) => track.stop());
+        if (localCtx.state !== "closed") void localCtx.close();
+        return false;
+      }
+      audioCtxRef.current = localCtx;
+      setActualSampleRate(localCtx.sampleRate);
+
+      const source = localCtx.createMediaStreamSource(localStream);
       sourceRef.current = source;
 
       // Gain node 0 agar suara mikrofon tidak diputar balik ke speaker (cegah feedback)
-      const muteGain = ctx.createGain();
+      const muteGain = localCtx.createGain();
       muteGain.gain.value = 0;
       muteGainRef.current = muteGain;
 
+      const ctxRef = localCtx;
       const emitFrame = (rawSamples: Float32Array) => {
-        const samples16k = downsampleTo16k(rawSamples, ctx.sampleRate);
+        const samples16k = downsampleTo16k(rawSamples, ctxRef.sampleRate);
         onAudioFrameRef.current(samples16k, performance.now());
       };
 
-      if (ctx.audioWorklet && typeof Blob !== "undefined") {
+      if (localCtx.audioWorklet && typeof Blob !== "undefined") {
         const blob = new Blob([WORKLET_PROCESSOR_CODE], {
           type: "application/javascript",
         });
         const workletUrl = URL.createObjectURL(blob);
         try {
-          await ctx.audioWorklet.addModule(workletUrl);
-          const workletNode = new AudioWorkletNode(ctx, "wicara-mic-processor");
+          await localCtx.audioWorklet.addModule(workletUrl);
+          if (startSeqRef.current !== currentSeq) {
+            source.disconnect();
+            muteGain.disconnect();
+            localStream.getTracks().forEach((track) => track.stop());
+            if (localCtx.state !== "closed") void localCtx.close();
+            return false;
+          }
+          const workletNode = new AudioWorkletNode(localCtx, "wicara-mic-processor");
           workletNode.port.onmessage = (event: MessageEvent<Float32Array>) => {
             if (event.data) emitFrame(event.data);
           };
           source.connect(workletNode);
           workletNode.connect(muteGain);
-          muteGain.connect(ctx.destination);
+          muteGain.connect(localCtx.destination);
           workletNodeRef.current = workletNode;
         } finally {
           URL.revokeObjectURL(workletUrl);
         }
       } else {
         // Fallback ScriptProcessorNode jika AudioWorklet tidak tersedia
-        const scriptNode = ctx.createScriptProcessor(1024, 1, 1);
+        const scriptNode = localCtx.createScriptProcessor(1024, 1, 1);
         scriptNode.onaudioprocess = (ev) => {
           const inputData = ev.inputBuffer.getChannelData(0);
           emitFrame(new Float32Array(inputData));
         };
         source.connect(scriptNode);
         scriptNode.connect(muteGain);
-        muteGain.connect(ctx.destination);
+        muteGain.connect(localCtx.destination);
         scriptNodeRef.current = scriptNode;
       }
 
@@ -205,7 +235,14 @@ export function useMicrophoneCapture({ onAudioFrame }: UseMicrophoneCaptureOptio
       isStartingRef.current = false;
       return true;
     } catch (err) {
-      stopMic();
+      if (startSeqRef.current !== currentSeq) {
+        if (localStream) localStream.getTracks().forEach((track) => track.stop());
+        if (localCtx && localCtx.state !== "closed") void localCtx.close();
+        return false;
+      }
+      cleanupAudioNodes();
+      isStartingRef.current = false;
+
       const domErr = err as DOMException | undefined;
       if (
         domErr?.name === "NotAllowedError" ||
@@ -224,10 +261,9 @@ export function useMicrophoneCapture({ onAudioFrame }: UseMicrophoneCaptureOptio
           domErr?.message || "Gagal mengakses mikrofon. Pastikan menggunakan HTTPS atau localhost.",
         );
       }
-      isStartingRef.current = false;
       return false;
     }
-  }, [stopMic]);
+  }, [cleanupAudioNodes]);
 
   // Pastikan seluruh stream & AudioContext dibersihkan saat komponen unmount
   useEffect(() => {
