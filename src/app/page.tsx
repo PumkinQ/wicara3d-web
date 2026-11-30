@@ -73,11 +73,7 @@ export default function HomePage() {
       </div>
 
       {/* Top Status Bar */}
-      <header className="w-full max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
-        <span className="font-[family-name:var(--font-fredoka)] font-bold text-2xl sm:text-3xl tracking-tight text-[#FFFDF9] drop-shadow-[0_3px_8px_rgba(28,25,23,0.45)]">
-          WICARA<span className="text-[#7DD3FC]">3D</span>
-        </span>
-
+      <header className="w-full max-w-6xl mx-auto flex flex-wrap items-center justify-end gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
           {/* Nyawa */}
           <div className="flex items-center gap-2.5 px-4 py-2 rounded-2xl bg-[#FFFDF9]/85 backdrop-blur-md border border-white/60 shadow-[0_10px_25px_rgba(28,25,23,0.12)]">
