@@ -2,7 +2,7 @@
 
 **Wicara3D** adalah web game terapi wicara interaktif bergenre *3D Infinity Run* yang berjalan sepenuhnya di browser (**Client-Side Edge AI / No-Login**). Pemain melatih kontrol napas untuk berlari dan melafalkan suku kata target secara *real-time* untuk melewati rintangan, dilengkapi panduan artikulasi mulut 3D, sistem 3 nyawa, serta ekspor laporan klinis PDF per sesi.
 
-> **Live Demo:** *(Akan diperbarui setelah deployment Vercel)*  
+> **Live Demo:** [https://wicara3d.vercel.app](https://wicara3d.vercel.app)  
 > **Dokumentasi Teknis & Klinis:** [`PROJECT_BRIEF.md`](docs/PROJECT_BRIEF.md) · [`Clinical Validation`](docs/clinical-validation) · [`Level Design`](docs/level-design)
 
 ---
