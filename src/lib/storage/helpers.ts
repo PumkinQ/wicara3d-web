@@ -26,6 +26,8 @@ export interface StatisticsSummary {
   averageBreathSeconds: number;
   maxBreathSeconds: number;
   overallAccuracyPercent: number;
+  totalAttempts: number;
+  totalSuccess: number;
   phonemeChartData: PhonemeChartDatum[];
   sessionId: string;
   endReason: SessionEndReason;
@@ -154,6 +156,8 @@ export function getStatisticsSummary(data: GameData): StatisticsSummary {
     averageBreathSeconds,
     maxBreathSeconds,
     overallAccuracyPercent,
+    totalAttempts,
+    totalSuccess,
     phonemeChartData,
     sessionId: session.session_id,
     endReason: session.end_reason,

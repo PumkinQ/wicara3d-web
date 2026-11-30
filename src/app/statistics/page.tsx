@@ -64,43 +64,28 @@ export default function StatisticsPage() {
 
       {/* Top Bar */}
       <header className="w-full max-w-4xl flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <Link
-            href="/"
-            className="flex items-center gap-2 px-4 py-2 rounded-2xl bg-[#FFFDF9]/85 hover:bg-[#FFFDF9] backdrop-blur-md text-[#1C1917] font-bold text-sm border border-white/60 shadow-[0_8px_20px_rgba(28,25,23,0.08)] hover:scale-[1.02] active:scale-[0.98] transition-all"
-          >
-            <ArrowLeft className="w-4 h-4 text-[#059669]" />
-            <span>Menu Utama</span>
-          </Link>
+        <Link
+          href="/"
+          className="flex items-center gap-2 px-4 py-2 rounded-2xl bg-[#FFFDF9]/85 hover:bg-[#FFFDF9] backdrop-blur-md text-[#1C1917] font-bold text-sm border border-white/60 shadow-[0_8px_20px_rgba(28,25,23,0.08)] hover:scale-[1.02] active:scale-[0.98] transition-all"
+        >
+          <ArrowLeft className="w-4 h-4 text-[#059669]" />
+          <span>Menu Utama</span>
+        </Link>
 
-          <span className="hidden sm:inline-block font-[family-name:var(--font-fredoka)] font-bold text-xl tracking-tight text-[#1C1917]">
-            WICARA<span className="text-[#0284C7]">3D</span>
+        <div className="flex items-center gap-2 px-4 py-2 rounded-2xl bg-[#FFFDF9]/85 backdrop-blur-md border border-white/60 shadow-[0_8px_20px_rgba(28,25,23,0.08)]">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <Heart
+              key={i}
+              className={`w-4 h-4 sm:w-5 sm:h-5 ${
+                i < lives
+                  ? "fill-rose-500 text-rose-500"
+                  : "fill-stone-300/60 text-stone-400/60"
+              }`}
+            />
+          ))}
+          <span className="font-mono font-bold text-xs sm:text-sm text-[#1C1917] ml-0.5">
+            {lives}/3
           </span>
-        </div>
-
-        <div className="flex items-center gap-2.5">
-          <div className="flex items-center gap-2 px-4 py-2 rounded-2xl bg-[#FFFDF9]/85 backdrop-blur-md border border-white/60 shadow-[0_8px_20px_rgba(28,25,23,0.08)]">
-            {Array.from({ length: 3 }).map((_, i) => (
-              <Heart
-                key={i}
-                className={`w-4 h-4 sm:w-5 sm:h-5 ${
-                  i < lives
-                    ? "fill-rose-500 text-rose-500"
-                    : "fill-stone-300/60 text-stone-400/60"
-                }`}
-              />
-            ))}
-            <span className="font-mono font-bold text-xs sm:text-sm text-[#1C1917] ml-0.5">
-              {lives}/3
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2 px-4 py-2 rounded-2xl bg-[#FFFDF9]/85 backdrop-blur-md border border-white/60 shadow-[0_8px_20px_rgba(28,25,23,0.08)]">
-            <Trophy className="w-4 h-4 sm:w-5 sm:h-5 text-amber-500 fill-amber-400" />
-            <span className="font-mono font-bold text-xs sm:text-sm text-[#1C1917]">
-              {highScore} PTS
-            </span>
-          </div>
         </div>
       </header>
 
@@ -172,10 +157,12 @@ export default function StatisticsPage() {
               Akurasi Total
             </span>
             <span className="font-[family-name:var(--font-fredoka)] text-2xl font-bold text-[#0284C7]">
-              {summary.overallAccuracyPercent}%
+              {summary.totalAttempts === 0 ? "-" : `${summary.overallAccuracyPercent}%`}
             </span>
             <span className="text-xs font-medium text-stone-500">
-              4 suku kata target
+              {summary.totalAttempts === 0
+                ? "Belum ada percobaan"
+                : `${summary.totalSuccess}/${summary.totalAttempts} percobaan tepat`}
             </span>
           </div>
 
@@ -266,14 +253,25 @@ export default function StatisticsPage() {
                   <div key={item.phoneme} className="flex flex-col gap-1">
                     <div className="flex items-center justify-between text-xs font-bold">
                       <span className="text-[#1C1917]">
-                        {item.label}{" "}
-                        <span className="text-[11px] font-medium text-stone-500">
-                          ({item.status})
+                        {item.label}
+                        {item.attempts > 0 && (
+                          <>
+                            {" "}
+                            <span className="text-[11px] font-medium text-stone-500">
+                              ({item.status})
+                            </span>
+                          </>
+                        )}
+                      </span>
+                      {item.attempts === 0 ? (
+                        <span className="font-normal text-stone-500">
+                          Belum diuji
                         </span>
-                      </span>
-                      <span className="font-mono text-[#1C1917]">
-                        {item.accuracy}% ({item.success}/{item.attempts})
-                      </span>
+                      ) : (
+                        <span className="font-mono text-[#1C1917]">
+                          {item.accuracy}% ({item.success}/{item.attempts})
+                        </span>
+                      )}
                     </div>
                     <div className="w-full h-2.5 rounded-full bg-stone-200/80 overflow-hidden">
                       <div
