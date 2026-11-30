@@ -27,7 +27,9 @@ export class SyllableClassifier {
     this.model = await this.tf.loadLayersModel(`${modelBasePath}/model.json`);
 
     // Warmup 1x agar shader WebGL terkompilasi sebelum pemain mulai bermain
-    this.predictWaveform(new Float32Array(this.config.duration_samples));
+    this.predictWaveform(new Float32Array(this.config.duration_samples), {
+      autoGain: false,
+    });
 
     return this.config;
   }
@@ -42,6 +44,44 @@ export class SyllableClassifier {
       out.set(samples, padLeft);
     }
     return out;
+  }
+
+  // Hapus DC offset & naikkan volume suara lembut (seperti "ma" jarak normal) tanpa memperbesar hening
+  static normalizeGain(
+    samples,
+    targetPeak = 0.85,
+    minPeak = 0.015,
+    minRms = 0.005,
+    maxGain = 12.0
+  ) {
+    let mean = 0;
+    for (let i = 0; i < samples.length; i++) {
+      mean += samples[i];
+    }
+    mean /= samples.length;
+
+    const centered = new Float32Array(samples.length);
+    let peak = 0;
+    let sumSq = 0;
+
+    for (let i = 0; i < samples.length; i++) {
+      const v = samples[i] - mean;
+      centered[i] = v;
+      const abs = Math.abs(v);
+      if (abs > peak) peak = abs;
+      sumSq += v * v;
+    }
+
+    const rms = Math.sqrt(sumSq / samples.length);
+    if (peak < minPeak || rms < minRms || peak >= targetPeak) {
+      return centered;
+    }
+
+    const gain = Math.min(targetPeak / peak, maxGain);
+    for (let i = 0; i < centered.length; i++) {
+      centered[i] = Math.max(-1, Math.min(1, centered[i] * gain));
+    }
+    return centered;
   }
 
   // Pusatkan suara suku kata tepat di tengah jendela 1 detik (menyamai distribusi training)
@@ -76,13 +116,22 @@ export class SyllableClassifier {
   }
 
   // Prediksi langsung dari Float32Array 16kHz Mono
-  predictWaveform(rawSamples) {
+  predictWaveform(rawSamples, options = {}) {
     if (!this.model || !this.config || !this.melWeightMatrix) {
       throw new Error("Model belum dimuat. Panggil load() terlebih dahulu.");
     }
 
+    const { autoGain = true } = options;
     const tf = this.tf;
-    const wav = SyllableClassifier.normalizeLength(rawSamples, this.config.duration_samples);
+
+    let wav = SyllableClassifier.normalizeLength(
+      rawSamples,
+      this.config.duration_samples
+    );
+    if (autoGain) {
+      wav = SyllableClassifier.normalizeGain(wav);
+    }
+
     const t0 = performance.now();
 
     const probsArray = tf.tidy(() => {
@@ -116,12 +165,46 @@ export class SyllableClassifier {
       }
     });
 
+    // Threshold khusus per suku kata (bisa ditimpa dari preprocess_config.json)
+    const defaultClassThresholds = {
+      bu: 0.70,
+      ma: 0.42,
+      pa: 0.72,
+      ti: 0.72,
+    };
+    const classThresholds = {
+      ...defaultClassThresholds,
+      ...(this.config.class_thresholds || {}),
+    };
+
+    // Tie-breaker aman untuk bunyi nasal "ma" yang hanya kalah tipis dari "lainnya"
+    if (bestClass === "lainnya" && typeof probabilities.ma === "number") {
+      const maThreshold = classThresholds.ma ?? 0.42;
+      const maxOtherSpeech = Math.max(
+        probabilities.bu ?? 0,
+        probabilities.pa ?? 0,
+        probabilities.ti ?? 0
+      );
+      if (
+        probabilities.ma >= maThreshold &&
+        probabilities.lainnya <= 0.58 &&
+        probabilities.ma >= maxOtherSpeech * 2.5
+      ) {
+        bestClass = "ma";
+        bestScore = probabilities.ma;
+      }
+    }
+
+    const activeThreshold =
+      classThresholds[bestClass] ?? this.config.confidence_threshold;
+
     const passedThreshold =
-      bestClass !== "lainnya" && bestScore >= this.config.confidence_threshold;
+      bestClass !== "lainnya" && bestScore >= activeThreshold;
 
     return {
       predictedClass: bestClass,
       confidence: bestScore,
+      thresholdUsed: activeThreshold,
       passedThreshold,
       probabilities,
       latencyMs,
@@ -133,7 +216,7 @@ export class SyllableClassifier {
     const res = await fetch(sampleUrl);
     const sample = await res.json();
     const wav = new Float32Array(sample.waveform);
-    const result = this.predictWaveform(wav);
+    const result = this.predictWaveform(wav, { autoGain: false });
 
     let maxDiff = 0;
     const comparison = this.config.classes.map((cls) => {
