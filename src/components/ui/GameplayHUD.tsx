@@ -3,9 +3,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Heart, Sparkles, Square, Volume2, VolumeX, Zap } from "lucide-react";
 import type { Season } from "@/types/gameplay";
+import { clampVadThreshold, rmsToNormalized } from "@/lib/vadMeter";
 
 export interface VadMeterSnapshot {
   rms: number;
+  normalizedLevel?: number;
   breathSec: number;
   isRunning: boolean;
 }
@@ -73,6 +75,7 @@ function DiegeticVadOverlay({
 }) {
   const [snapshot, setSnapshot] = useState<VadMeterSnapshot>({
     rms: liveRms,
+    normalizedLevel: rmsToNormalized(liveRms),
     breathSec: currentBreathSec,
     isRunning,
   });
@@ -88,14 +91,17 @@ function DiegeticVadOverlay({
       lastUiCommitRef.current = now;
       const cur = meterDataRef.current;
       setSnapshot((prev) => {
+        const curNorm = cur.normalizedLevel ?? rmsToNormalized(cur.rms);
+        const prevNorm = prev.normalizedLevel ?? rmsToNormalized(prev.rms);
         if (
           prev.isRunning === cur.isRunning &&
           Math.abs(prev.rms - cur.rms) < 0.0005 &&
+          Math.abs(prevNorm - curNorm) < 0.005 &&
           Math.abs(prev.breathSec - cur.breathSec) < 0.05
         ) {
           return prev;
         }
-        return { ...cur };
+        return { ...cur, normalizedLevel: curNorm };
       });
     };
 
@@ -104,14 +110,15 @@ function DiegeticVadOverlay({
   }, [meterDataRef]);
 
   const effectiveRunning = meterDataRef ? snapshot.isRunning : isRunning;
-  const effectiveRms = meterDataRef ? snapshot.rms : liveRms;
+  const effectiveNorm = meterDataRef
+    ? (snapshot.normalizedLevel ?? rmsToNormalized(snapshot.rms))
+    : rmsToNormalized(liveRms);
   const effectiveBreathSec = meterDataRef ? snapshot.breathSec : currentBreathSec;
 
-  const meterPercent = Math.min(100, Math.round(Math.sqrt(effectiveRms) * 240));
-  const thresholdPercent = Math.min(
-    95,
-    Math.max(4, Math.round(Math.sqrt(vadThreshold) * 240)),
-  );
+  const safeThreshold = clampVadThreshold(vadThreshold);
+  const thresholdNorm = rmsToNormalized(safeThreshold);
+  const meterPercent = Number((effectiveNorm * 100).toFixed(2));
+  const thresholdPercent = Number((thresholdNorm * 100).toFixed(2));
 
   return (
     <>

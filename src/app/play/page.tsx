@@ -15,6 +15,7 @@ import {
   stopVoiceClips,
   unlockAudio,
 } from "@/lib/soundManager";
+import { clampVadThreshold, rmsToNormalized } from "@/lib/vadMeter";
 import { GameplayHUD, type VadMeterSnapshot } from "@/components/ui/GameplayHUD";
 import { PhonemePromptModal } from "@/components/ui/PhonemePromptModal";
 import { MouthGuideModal } from "@/components/ui/MouthGuideModal";
@@ -120,6 +121,7 @@ export default function PlayPage() {
   const isVoiceActiveRef = useRef(false);
   const meterDataRef = useRef<VadMeterSnapshot>({
     rms: 0,
+    normalizedLevel: 0,
     breathSec: 0,
     isRunning: false,
   });
@@ -480,6 +482,7 @@ export default function PlayPage() {
       if (!s.isPromptOpen && !s.isMouthGuideOpen && s.animOverride === null) {
         const res = vad.processFrame(samples16k, nowMs);
         meterDataRef.current.rms = res.rms;
+        meterDataRef.current.normalizedLevel = rmsToNormalized(res.rms);
         meterDataRef.current.isRunning = res.isRunning;
 
         if (res.isRunning !== isVoiceActiveRef.current) {
@@ -527,7 +530,7 @@ export default function PlayPage() {
         setAiError(null);
         const vad = new VADEngine({ sampleRate: 16000 });
         vad.noiseFloor = calibration.noiseFloor;
-        vad.threshold = calibration.threshold;
+        vad.threshold = clampVadThreshold(calibration.threshold);
         vadRef.current = vad;
 
         const tf = await import("@tensorflow/tfjs");
@@ -771,7 +774,7 @@ export default function PlayPage() {
         season={season}
         intensityLevel={intensityLevel}
         hideControls={isMouthGuideOpen || isPromptOpen || lives === 0 || isLoadingEngines}
-        vadThreshold={calibration?.threshold ?? 0.025}
+        vadThreshold={clampVadThreshold(calibration?.threshold ?? 0.025)}
         meterDataRef={meterDataRef}
         isMuted={isMuted}
         onToggleMute={toggleMute}
