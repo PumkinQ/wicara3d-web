@@ -1,10 +1,17 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import dynamic from "next/dynamic";
 import { useGameState } from "@/hooks/useGameState";
-import { unlockAudio } from "@/lib/sound/soundEngine";
+import {
+  getAudioMuted,
+  playClickSfx,
+  playSyllableGuide,
+  subscribeAudioMute,
+  toggleAudioMuted,
+  unlockAudio,
+} from "@/lib/soundManager";
 import { MAX_LIVES } from "@/types/game";
 import {
   SYLLABLE_GUIDE_DATA,
@@ -19,6 +26,8 @@ import {
   Lock,
   Play,
   Trophy,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 
 const InfinityRunCanvas = dynamic(
@@ -50,6 +59,22 @@ export default function HomePage() {
   } = useGameState();
 
   const [selectedSyllable, setSelectedSyllable] = useState<TargetSyllable>("BU");
+  const isMuted = useSyncExternalStore(subscribeAudioMute, getAudioMuted, () => false);
+
+  const handleToggleMute = () => {
+    unlockAudio();
+    const nextMuted = toggleAudioMuted();
+    if (!nextMuted) {
+      playClickSfx();
+    }
+  };
+
+  const handleSelectSyllable = (syllable: TargetSyllable) => {
+    setSelectedSyllable(syllable);
+    unlockAudio();
+    playClickSfx();
+    void playSyllableGuide(syllable);
+  };
 
   return (
     <main className="relative min-h-screen w-full overflow-x-hidden flex flex-col justify-between px-4 py-5 sm:px-8 sm:py-8 select-none">
@@ -76,6 +101,23 @@ export default function HomePage() {
       {/* Top Status Bar */}
       <header className="w-full max-w-6xl mx-auto flex flex-wrap items-center justify-end gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
+          {/* Tombol Status & Toggle Audio */}
+          <button
+            type="button"
+            onClick={handleToggleMute}
+            aria-label={isMuted ? "Aktifkan suara game" : "Bisukan suara game"}
+            aria-pressed={!isMuted}
+            className="flex items-center gap-2 px-3.5 py-2 rounded-2xl bg-[#FFFDF9]/85 hover:bg-[#FFFDF9] backdrop-blur-md border border-white/60 shadow-[0_10px_25px_rgba(28,25,23,0.12)] hover:scale-[1.02] active:scale-[0.98] transition-all cursor-pointer"
+          >
+            {isMuted ? (
+              <VolumeX className="w-4 h-4 sm:w-5 sm:h-5 text-rose-500" />
+            ) : (
+              <Volume2 className="w-4 h-4 sm:w-5 sm:h-5 text-[#059669]" />
+            )}
+            <span className="font-bold text-xs sm:text-sm text-[#1C1917]">
+              {isMuted ? "Suara Mati" : "Suara Aktif"}
+            </span>
+          </button>
           {/* Nyawa */}
           <div className="flex items-center gap-2.5 px-4 py-2 rounded-2xl bg-[#FFFDF9]/85 backdrop-blur-md border border-white/60 shadow-[0_10px_25px_rgba(28,25,23,0.12)]">
             <div className="flex items-center gap-1" aria-label="Sisa nyawa">
@@ -180,7 +222,10 @@ export default function HomePage() {
             ) : (
               <Link
                 href="/calibrate"
-                onClick={() => unlockAudio()}
+                onClick={() => {
+                  unlockAudio();
+                  playClickSfx();
+                }}
                 className="group w-full py-4 px-7 rounded-2xl bg-gradient-to-b from-[#34D399] to-[#059669] text-white font-extrabold text-lg shadow-[inset_0_2px_1px_rgba(255,255,255,0.4),0_8px_20px_rgba(5,150,105,0.35)] hover:scale-[1.02] active:scale-[0.98] transition-all duration-200 flex items-center justify-between"
               >
                 <span className="flex items-center gap-3">
@@ -193,6 +238,10 @@ export default function HomePage() {
 
             <Link
               href="/statistics"
+              onClick={() => {
+                unlockAudio();
+                playClickSfx();
+              }}
               className="w-full py-3.5 px-6 rounded-2xl bg-[#FFFDF9]/85 hover:bg-[#FFFDF9]/95 backdrop-blur-md text-[#1C1917] font-bold text-base border border-white/60 shadow-[0_12px_30px_rgba(28,25,23,0.12)] hover:scale-[1.01] active:scale-[0.99] transition-all duration-200 flex items-center justify-center gap-2"
             >
               <BookOpen className="w-4 h-4 text-[#059669]" />
@@ -227,10 +276,7 @@ export default function HomePage() {
                     key={syllable}
                     type="button"
                     onMouseEnter={() => setSelectedSyllable(syllable)}
-                    onClick={() => {
-                      unlockAudio();
-                      setSelectedSyllable(syllable);
-                    }}
+                    onClick={() => handleSelectSyllable(syllable)}
                     className={`py-4 px-3 rounded-2xl border transition-all duration-200 cursor-pointer flex flex-col items-center justify-center gap-1 ${
                       isSelected
                         ? "bg-[#78350F]/90 text-[#FFFDF9] border-[#78350F] shadow-[0_10px_24px_rgba(120,53,15,0.28)] -translate-y-1"
@@ -253,10 +299,20 @@ export default function HomePage() {
             </div>
 
             {/* Petunjuk Pelafalan Interaktif */}
-            <div className="p-4 rounded-2xl bg-white/70 border border-white/80 flex flex-col gap-1">
-              <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#059669]">
-                Cara Ucap &ldquo;{selectedSyllable}&rdquo;
-              </span>
+            <div className="p-4 rounded-2xl bg-white/70 border border-white/80 flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#059669]">
+                  Cara Ucap &ldquo;{selectedSyllable}&rdquo;
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleSelectSyllable(selectedSyllable)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 hover:bg-emerald-100 text-[#059669] text-[11px] font-bold border border-emerald-200/80 transition-colors cursor-pointer"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>Dengar</span>
+                </button>
+              </div>
               <p className="text-xs sm:text-sm font-medium text-stone-700 leading-snug">
                 {SYLLABLE_CUE[selectedSyllable]}
               </p>

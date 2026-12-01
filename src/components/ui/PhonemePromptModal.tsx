@@ -10,8 +10,7 @@ interface PhonemePromptModalProps {
   failCount: number;
   isGracePeriod?: boolean;
   aiStatusText?: string | null;
-  onSimulateCorrect?: () => void;
-  onSimulateIncorrect?: () => void;
+  onHearExample?: () => void;
 }
 
 const SYLLABLE_COLORS: Record<TargetSyllable, { bg: string; text: string; border: string }> = {
@@ -27,6 +26,7 @@ export function PhonemePromptModal({
   failCount,
   isGracePeriod = false,
   aiStatusText = null,
+  onHearExample,
 }: PhonemePromptModalProps) {
   if (!isOpen) return null;
 
@@ -62,6 +62,18 @@ export function PhonemePromptModal({
           </span>
         </div>
 
+        {/* Optional Audio Guide Trigger (jeda mic sementara agar suara contoh tidak bocor ke AI) */}
+        {onHearExample && (
+          <button
+            type="button"
+            onClick={onHearExample}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-slate-100 hover:bg-slate-200/80 text-slate-700 text-xs font-bold border border-slate-200/80 transition-colors cursor-pointer"
+          >
+            <Volume2 className="w-3.5 h-3.5 text-emerald-600" />
+            <span>Dengar Contoh &ldquo;{syllable}&rdquo;</span>
+          </button>
+        )}
+
         {/* Live Mic Listening Status */}
         <div
           className={`flex items-center gap-3 px-4 py-2.5 rounded-2xl border w-full justify-center transition-colors ${
@@ -82,7 +94,7 @@ export function PhonemePromptModal({
           </div>
           <span className="text-xs sm:text-sm font-extrabold text-sky-900">
             {isGracePeriod
-              ? "Jeda sejenak (600ms)..."
+              ? "Jeda sejenak..."
               : "Mikrofon Aktif — Silakan Ucapkan!"}
           </span>
         </div>

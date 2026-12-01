@@ -3,15 +3,12 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { MouthGuide3D } from "@/components/3d/MouthGuide3D";
 import {
-  playVoiceClip,
+  playClickSfx,
+  playSyllableGuide,
   stopVoiceClips,
   unlockAudio,
-} from "@/lib/sound/soundEngine";
-import {
-  SYLLABLE_GUIDE_DATA,
-  VOICE_GUIDE_PATHS,
-  type TargetSyllable,
-} from "@/types/gameplay";
+} from "@/lib/soundManager";
+import { SYLLABLE_GUIDE_DATA, type TargetSyllable } from "@/types/gameplay";
 import { ArrowRight, Volume2 } from "lucide-react";
 
 interface MouthGuideModalProps {
@@ -50,14 +47,6 @@ export function MouthGuideModal({
 
       stopVoiceClips();
 
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        try {
-          window.speechSynthesis.cancel();
-        } catch (err) {
-          console.warn("[WicaraAudio] Gagal membatalkan speechSynthesis:", err);
-        }
-      }
-
       // Hentikan juga Fail.mp3 jika masih berbunyi saat diputar ulang / modal ditutup
       onStopFailSfx?.();
 
@@ -67,39 +56,6 @@ export function MouthGuideModal({
     },
     [onStopFailSfx],
   );
-
-  const speakFallback = useCallback((target: TargetSyllable) => {
-    if (
-      !isOpenRef.current ||
-      typeof window === "undefined" ||
-      !("speechSynthesis" in window)
-    ) {
-      setIsPlayingVoice(false);
-      return;
-    }
-
-    try {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(target.toLowerCase());
-      utterance.lang = "id-ID";
-      utterance.rate = 0.85;
-      utterance.onstart = () => {
-        if (isOpenRef.current) setIsPlayingVoice(true);
-      };
-      utterance.onend = () => setIsPlayingVoice(false);
-      utterance.onerror = (event) => {
-        console.warn(
-          `[WicaraAudio] Fallback speechSynthesis gagal untuk "${target}":`,
-          event.error,
-        );
-        setIsPlayingVoice(false);
-      };
-      window.speechSynthesis.speak(utterance);
-    } catch (err) {
-      console.warn(`[WicaraAudio] Gagal menjalankan speechSynthesis untuk "${target}":`, err);
-      setIsPlayingVoice(false);
-    }
-  }, []);
 
   const triggerVoiceGuide = useCallback(
     (fromUserGesture: boolean) => {
@@ -111,9 +67,8 @@ export function MouthGuideModal({
 
       stopVoiceGuide(false);
       const reqId = ++playRequestIdRef.current;
-      const src = VOICE_GUIDE_PATHS[syllable];
 
-      void playVoiceClip(src, {
+      void playSyllableGuide(syllable, {
         volume: 1.0,
         onStarted: () => {
           if (playRequestIdRef.current === reqId && isOpenRef.current) {
@@ -125,21 +80,13 @@ export function MouthGuideModal({
             setIsPlayingVoice(false);
           }
         },
-        onError: (err) => {
-          if (playRequestIdRef.current === reqId && isOpenRef.current) {
-            console.warn(
-              `[WicaraAudio] Beralih ke fallback speechSynthesis untuk ${src}:`,
-              err,
-            );
-            speakFallback(syllable);
-          }
-        },
       });
     },
-    [speakFallback, stopVoiceGuide, syllable],
+    [stopVoiceGuide, syllable],
   );
 
   const handleReplayClick = useCallback(() => {
+    playClickSfx();
     triggerVoiceGuide(true);
   }, [triggerVoiceGuide]);
 
@@ -159,6 +106,7 @@ export function MouthGuideModal({
 
   const handleRetryClick = useCallback(() => {
     unlockAudio();
+    playClickSfx();
     stopVoiceGuide(true);
     onRetry();
   }, [onRetry, stopVoiceGuide]);

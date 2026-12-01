@@ -6,7 +6,11 @@ import { useRouter } from "next/navigation";
 import { VADEngine } from "@/lib/audio/vadEngine.js";
 import { useGameState } from "@/hooks/useGameState";
 import { useMicrophoneCapture } from "@/hooks/useMicrophoneCapture";
-import { preloadAllGameSounds, unlockAudio } from "@/lib/sound/soundEngine";
+import {
+  playClickSfx,
+  preloadAllGameSounds,
+  unlockAudio,
+} from "@/lib/soundManager";
 import {
   CALIBRATION_STORAGE_KEY,
   type CalibrationData,
@@ -207,6 +211,7 @@ export default function CalibratePage() {
 
   const handleStartCalibration = async () => {
     unlockAudio();
+    playClickSfx();
     if (micStatus !== "ready") {
       const ok = await startMic();
       if (!ok) return;
@@ -216,6 +221,7 @@ export default function CalibratePage() {
 
   const handleContinueToPlay = () => {
     unlockAudio();
+    playClickSfx();
     stopMic();
     router.push("/play");
   };
@@ -376,7 +382,10 @@ export default function CalibratePage() {
 
             <button
               type="button"
-              onClick={() => setShowSensorInfo((prev) => !prev)}
+              onClick={() => {
+                playClickSfx();
+                setShowSensorInfo((prev) => !prev);
+              }}
               className="inline-flex items-center gap-1 text-[11px] font-semibold text-stone-600 hover:text-[#1C1917] px-2.5 py-1 rounded-xl bg-stone-100/80 border border-stone-200/70 cursor-pointer"
             >
               <span>Info Sensor</span>

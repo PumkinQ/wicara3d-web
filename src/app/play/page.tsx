@@ -9,7 +9,12 @@ import { SyllableClassifier } from "@/lib/ai/syllableClassifier.js";
 import { useMicrophoneCapture } from "@/hooks/useMicrophoneCapture";
 import { useGameState } from "@/hooks/useGameState";
 import { useGameAudio } from "@/hooks/useGameAudio";
-import { unlockAudio } from "@/lib/sound/soundEngine";
+import {
+  playClickSfx,
+  playSyllableGuide,
+  stopVoiceClips,
+  unlockAudio,
+} from "@/lib/soundManager";
 import { GameplayHUD, type VadMeterSnapshot } from "@/components/ui/GameplayHUD";
 import { PhonemePromptModal } from "@/components/ui/PhonemePromptModal";
 import { MouthGuideModal } from "@/components/ui/MouthGuideModal";
@@ -87,19 +92,22 @@ export default function PlayPage() {
   const [aiStatusText, setAiStatusText] = useState<string | null>(null);
   const [gameOverInSession, setGameOverInSession] = useState(false);
 
-  // Audio BGM & SFX (otomatis duck volume ke ~0.08 saat MouthGuideModal terbuka)
+  // Audio BGM & SFX (otomatis duck volume ke 0.05 saat prompt/modal aktif & lembut saat mic mendengar)
+  const isAudioEnabled = aiReady && calibration !== null && canPlay && lives > 0;
   const {
     isMuted,
     toggleMute,
     stopBgm,
     stopFailSfx,
+    playGateSfx,
     playClearSfx,
     playFailSfx,
     playFinishSfx,
     ensureBgmActive,
   } = useGameAudio({
-    enabled: aiReady && calibration !== null && canPlay && lives > 0,
-    isDucked: isMouthGuideOpen,
+    enabled: isAudioEnabled,
+    isDucked: isMouthGuideOpen || isPromptOpen,
+    isMicListening: isAudioEnabled,
   });
 
   // Animasi override karakter (Cheer / Hurt)
@@ -559,6 +567,7 @@ export default function PlayPage() {
     (syllable: TargetSyllable) => {
       flushActiveBreath(performance.now());
       resetUtteranceBuffer();
+      playGateSfx();
 
       setActiveSyllable(syllable);
       setFailCount(0);
@@ -573,8 +582,33 @@ export default function PlayPage() {
         setIsGracePeriod(false);
       }, GRACE_PERIOD_MS);
     },
-    [flushActiveBreath, resetUtteranceBuffer],
+    [flushActiveBreath, playGateSfx, resetUtteranceBuffer],
   );
+
+  // Putar panduan suara di gerbang secara aman (beri jeda agar gema speaker tidak memicu AI)
+  const handleHearSyllableAtGate = useCallback(() => {
+    unlockAudio();
+    playClickSfx();
+    resetUtteranceBuffer();
+    setIsGracePeriod(true);
+    if (graceTimeoutRef.current) {
+      clearTimeout(graceTimeoutRef.current);
+      graceTimeoutRef.current = null;
+    }
+
+    const endGrace = () => {
+      if (graceTimeoutRef.current) clearTimeout(graceTimeoutRef.current);
+      graceTimeoutRef.current = setTimeout(() => {
+        resetUtteranceBuffer();
+        setIsGracePeriod(false);
+      }, GRACE_AFTER_GUIDE_MS);
+    };
+
+    void playSyllableGuide(stateRef.current.activeSyllable, {
+      volume: 0.9,
+      onEnded: endGrace,
+    });
+  }, [resetUtteranceBuffer]);
 
   // Kembali mencoba dari MouthGuideModal (jeda 500ms agar sisa gema audio panduan tidak bocor ke AI)
   const handleRetryFromGuide = useCallback(() => {
@@ -594,6 +628,8 @@ export default function PlayPage() {
   // Tombol Berhenti / Selesai di HUD -> simpan statistik akhir & arahkan ke /statistics
   const handleStopSession = useCallback(() => {
     unlockAudio();
+    playClickSfx();
+    stopVoiceClips();
     flushActiveBreath(performance.now());
     stopMic();
     playFinishSfx();
@@ -801,6 +837,7 @@ export default function PlayPage() {
         failCount={failCount}
         isGracePeriod={isGracePeriod}
         aiStatusText={aiStatusText}
+        onHearExample={handleHearSyllableAtGate}
       />
 
       {/* Warning & 3D Mouth Guide Modal pada Kegagalan Pertama */}
