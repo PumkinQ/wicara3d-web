@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="wicara-bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22A874" />
+      <stop offset="100%" stop-color="#38BDF8" />
+    </linearGradient>
+  </defs>
+
+  <!-- Diagonal teal-green to sky-blue rounded square -->
+  <rect x="0" y="0" width="512" height="512" rx="96" fill="url(#wicara-bg)" />
+
+  <!-- Three golden yellow curved sound-wave arcs centered above W -->
+  <path
+    d="M 141 112 A 152 152 0 0 1 371 112"
+    stroke="#F5C542"
+    stroke-width="24"
+    stroke-linecap="round"
+  />
+  <path
+    d="M 181 140 A 104 104 0 0 1 331 140"
+    stroke="#F5C542"
+    stroke-width="24"
+    stroke-linecap="round"
+  />
+  <path
+    d="M 218 170 A 56 56 0 0 1 294 170"
+    stroke="#F5C542"
+    stroke-width="24"
+    stroke-linecap="round"
+  />
+
+  <!-- Bold, rounded friendly "W" in warm cream -->
+  <path
+    d="M 108 224 L 172 412 L 256 260 L 340 412 L 404 224"
+    stroke="#FFF7D6"
+    stroke-width="48"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>

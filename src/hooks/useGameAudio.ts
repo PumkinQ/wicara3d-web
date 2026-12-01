@@ -1,9 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import {
   SOUND_PATHS,
+  getAudioMuted,
   pauseBgm,
+  playClickSfx,
+  playGateReachSfx,
   playSoundEffect,
   preloadAllGameSounds,
   setBgmVolume,
@@ -11,36 +14,39 @@ import {
   stopBgm as stopEngineBgm,
   stopSoundEffect,
   stopVoiceClips,
+  subscribeAudioMute,
   subscribeAudioUnlock,
+  toggleAudioMuted,
   unlockAudio,
-} from "@/lib/sound/soundEngine";
+} from "@/lib/soundManager";
 
-const BGM_NORMAL_VOLUME = 0.25;
-const BGM_DUCKED_VOLUME = 0.08;
+// Volume lembut agar BGM tidak memicu VAD atau mengganggu mikrofon saat mendengarkan
+const BGM_IDLE_VOLUME = 0.2;
+const BGM_MIC_LISTENING_VOLUME = 0.13;
+const BGM_DUCKED_VOLUME = 0.05;
 const SFX_VOLUME = 0.65;
 
 interface UseGameAudioOptions {
   enabled: boolean;
   isDucked: boolean;
-  micReady?: boolean;
+  isMicListening?: boolean;
 }
 
 /**
- * Mengelola BGM (/sounds/Theme.mp3), SFX berhasil (/sounds/Berhasil.mp3),
- * SFX gagal (/sounds/Fail.mp3), dan SFX selesai (/sounds/Selesai.mp3)
- * melalui Web Audio AudioContext ter-unlock + HTMLAudio fallback,
- * termasuk ducking BGM otomatis saat MouthGuideModal terbuka.
+ * Mengelola BGM, ducking otomatis saat mikrofon aktif mendengarkan ucapan/panduan,
+ * SFX rintangan, dan sinkronisasi mute global melalui soundManager.
  */
 export function useGameAudio({
   enabled,
   isDucked,
-  micReady = true,
+  isMicListening = false,
 }: UseGameAudioOptions) {
-  const [isMuted, setIsMuted] = useState(false);
+  const isMuted = useSyncExternalStore(subscribeAudioMute, getAudioMuted, () => false);
 
   const isMutedRef = useRef(isMuted);
   const enabledRef = useRef(enabled);
   const isDuckedRef = useRef(isDucked);
+  const isMicListeningRef = useRef(isMicListening);
 
   useEffect(() => {
     isMutedRef.current = isMuted;
@@ -54,16 +60,23 @@ export function useGameAudio({
     isDuckedRef.current = isDucked;
   }, [isDucked]);
 
-  // Preload aset audio & pastikan BGM otomatis jalan saat interaksi pengguna membuka kunci autoplay
+  useEffect(() => {
+    isMicListeningRef.current = isMicListening;
+  }, [isMicListening]);
+
+  const computeBgmVolume = useCallback(() => {
+    if (isMutedRef.current) return 0;
+    if (isDuckedRef.current) return BGM_DUCKED_VOLUME;
+    return isMicListeningRef.current ? BGM_MIC_LISTENING_VOLUME : BGM_IDLE_VOLUME;
+  }, []);
+
+  // Preload aset audio & otomatis jalankan BGM begitu interaksi pengguna membuka AudioContext
   useEffect(() => {
     preloadAllGameSounds();
 
     const unsubscribe = subscribeAudioUnlock(() => {
       if (enabledRef.current && !isMutedRef.current) {
-        const targetVolume = isDuckedRef.current
-          ? BGM_DUCKED_VOLUME
-          : BGM_NORMAL_VOLUME;
-        startBgm(targetVolume);
+        startBgm(computeBgmVolume());
       }
     });
 
@@ -74,15 +87,17 @@ export function useGameAudio({
       stopSoundEffect(SOUND_PATHS.CLEAR);
       stopVoiceClips();
     };
-  }, []);
+  }, [computeBgmVolume]);
 
-  // Kontrol pemutaran, ducking BGM, & verifikasi ulang setelah stream mikrofon siap
+  // Sinkronkan pemutaran & volume ducking BGM saat state gameplay / mikrofon berubah
   useEffect(() => {
     const targetVolume = isMuted
       ? 0
       : isDucked
         ? BGM_DUCKED_VOLUME
-        : BGM_NORMAL_VOLUME;
+        : isMicListening
+          ? BGM_MIC_LISTENING_VOLUME
+          : BGM_IDLE_VOLUME;
 
     setBgmVolume(targetVolume);
 
@@ -91,7 +106,7 @@ export function useGameAudio({
     } else {
       pauseBgm();
     }
-  }, [enabled, isDucked, isMuted, micReady]);
+  }, [enabled, isDucked, isMicListening, isMuted]);
 
   const stopBgm = useCallback(() => {
     stopEngineBgm();
@@ -99,6 +114,11 @@ export function useGameAudio({
 
   const stopFailSfx = useCallback(() => {
     stopSoundEffect(SOUND_PATHS.FAIL);
+  }, []);
+
+  const playGateSfx = useCallback(() => {
+    if (isMutedRef.current) return;
+    playGateReachSfx();
   }, []);
 
   const playClearSfx = useCallback(() => {
@@ -120,23 +140,24 @@ export function useGameAudio({
 
   const toggleMute = useCallback(() => {
     unlockAudio();
-    setIsMuted((prev) => !prev);
+    const nextMuted = toggleAudioMuted();
+    if (!nextMuted) {
+      playClickSfx();
+    }
   }, []);
 
   const ensureBgmActive = useCallback(() => {
     if (enabledRef.current && !isMutedRef.current) {
-      const targetVolume = isDuckedRef.current
-        ? BGM_DUCKED_VOLUME
-        : BGM_NORMAL_VOLUME;
-      startBgm(targetVolume);
+      startBgm(computeBgmVolume());
     }
-  }, []);
+  }, [computeBgmVolume]);
 
   return {
     isMuted,
     toggleMute,
     stopBgm,
     stopFailSfx,
+    playGateSfx,
     playClearSfx,
     playFailSfx,
     playFinishSfx,
