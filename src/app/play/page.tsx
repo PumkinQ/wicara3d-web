@@ -9,6 +9,7 @@ import { SyllableClassifier } from "@/lib/ai/syllableClassifier.js";
 import { useMicrophoneCapture } from "@/hooks/useMicrophoneCapture";
 import { useGameState } from "@/hooks/useGameState";
 import { useGameAudio } from "@/hooks/useGameAudio";
+import { unlockAudio } from "@/lib/sound/soundEngine";
 import { GameplayHUD, type VadMeterSnapshot } from "@/components/ui/GameplayHUD";
 import { PhonemePromptModal } from "@/components/ui/PhonemePromptModal";
 import { MouthGuideModal } from "@/components/ui/MouthGuideModal";
@@ -95,6 +96,7 @@ export default function PlayPage() {
     playClearSfx,
     playFailSfx,
     playFinishSfx,
+    ensureBgmActive,
   } = useGameAudio({
     enabled: aiReady && calibration !== null && canPlay && lives > 0,
     isDucked: isMouthGuideOpen,
@@ -331,6 +333,13 @@ export default function PlayPage() {
   useEffect(() => {
     stopMicRef.current = stopMic;
   }, [stopMic]);
+
+  // Pastikan pemutaran BGM tetap aktif setelah getUserMedia mikrofon selesai diambil
+  useEffect(() => {
+    if (micStatus === "ready") {
+      ensureBgmActive();
+    }
+  }, [micStatus, ensureBgmActive]);
 
   useEffect(() => {
     stateRef.current = {
@@ -584,6 +593,7 @@ export default function PlayPage() {
 
   // Tombol Berhenti / Selesai di HUD -> simpan statistik akhir & arahkan ke /statistics
   const handleStopSession = useCallback(() => {
+    unlockAudio();
     flushActiveBreath(performance.now());
     stopMic();
     playFinishSfx();
@@ -765,7 +775,10 @@ export default function PlayPage() {
             <div className="flex flex-col gap-2 w-full">
               <button
                 type="button"
-                onClick={() => void startMic()}
+                onClick={() => {
+                  unlockAudio();
+                  void startMic();
+                }}
                 className="w-full py-3 rounded-2xl bg-sky-600 text-white font-black text-sm shadow-md"
               >
                 Coba Aktifkan Lagi
@@ -820,6 +833,7 @@ export default function PlayPage() {
             <Link
               href="/statistics"
               onClick={() => {
+                unlockAudio();
                 if (gameOverRedirectRef.current) {
                   clearTimeout(gameOverRedirectRef.current);
                   gameOverRedirectRef.current = null;
