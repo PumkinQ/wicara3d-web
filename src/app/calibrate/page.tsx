@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { VADEngine } from "@/lib/audio/vadEngine.js";
 import { useGameState } from "@/hooks/useGameState";
 import { useMicrophoneCapture } from "@/hooks/useMicrophoneCapture";
+import { preloadAllGameSounds, unlockAudio } from "@/lib/sound/soundEngine";
 import {
   CALIBRATION_STORAGE_KEY,
   type CalibrationData,
@@ -158,6 +159,7 @@ export default function CalibratePage() {
         setPhase("complete");
         phaseRef.current = "complete";
         setProgressPct(100);
+        preloadAllGameSounds();
       }
     }, 50);
   }, [clearStepTimer, sampleRate]);
@@ -204,6 +206,7 @@ export default function CalibratePage() {
   }, [clearStepTimer, startStep2Vocal]);
 
   const handleStartCalibration = async () => {
+    unlockAudio();
     if (micStatus !== "ready") {
       const ok = await startMic();
       if (!ok) return;
@@ -212,6 +215,7 @@ export default function CalibratePage() {
   };
 
   const handleContinueToPlay = () => {
+    unlockAudio();
     stopMic();
     router.push("/play");
   };

@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import Link from "next/link";
 import dynamic from "next/dynamic";
 import { useGameState } from "@/hooks/useGameState";
+import { unlockAudio } from "@/lib/sound/soundEngine";
 import { MAX_LIVES } from "@/types/game";
 import {
   SYLLABLE_GUIDE_DATA,
@@ -179,6 +180,7 @@ export default function HomePage() {
             ) : (
               <Link
                 href="/calibrate"
+                onClick={() => unlockAudio()}
                 className="group w-full py-4 px-7 rounded-2xl bg-gradient-to-b from-[#34D399] to-[#059669] text-white font-extrabold text-lg shadow-[inset_0_2px_1px_rgba(255,255,255,0.4),0_8px_20px_rgba(5,150,105,0.35)] hover:scale-[1.02] active:scale-[0.98] transition-all duration-200 flex items-center justify-between"
               >
                 <span className="flex items-center gap-3">
@@ -225,7 +227,10 @@ export default function HomePage() {
                     key={syllable}
                     type="button"
                     onMouseEnter={() => setSelectedSyllable(syllable)}
-                    onClick={() => setSelectedSyllable(syllable)}
+                    onClick={() => {
+                      unlockAudio();
+                      setSelectedSyllable(syllable);
+                    }}
                     className={`py-4 px-3 rounded-2xl border transition-all duration-200 cursor-pointer flex flex-col items-center justify-center gap-1 ${
                       isSelected
                         ? "bg-[#78350F]/90 text-[#FFFDF9] border-[#78350F] shadow-[0_10px_24px_rgba(120,53,15,0.28)] -translate-y-1"
