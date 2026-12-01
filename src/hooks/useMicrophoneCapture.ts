@@ -141,15 +141,26 @@ export function useMicrophoneCapture({ onAudioFrame }: UseMicrophoneCaptureOptio
       try {
         localStream = await navigator.mediaDevices.getUserMedia({
           audio: {
-            channelCount: 1,
+            channelCount: { ideal: 1 },
             echoCancellation: true,
             noiseSuppression: false,
             autoGainControl: false,
           },
         });
       } catch {
-        // Fallback ke constraint standar jika device menolak constraint khusus
-        localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        try {
+          // Pertahankan autoGainControl: false meski device menolak constraint channelCount
+          localStream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: false,
+              autoGainControl: false,
+            },
+          });
+        } catch {
+          // Fallback terakhir ke constraint standar
+          localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        }
       }
 
       if (startSeqRef.current !== currentSeq) {

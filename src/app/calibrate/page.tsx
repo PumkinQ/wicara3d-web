@@ -12,6 +12,12 @@ import {
   unlockAudio,
 } from "@/lib/soundManager";
 import {
+  clampVadThreshold,
+  computeCalibratedThreshold,
+  rmsToMeterPercent,
+  rmsToNormalized,
+} from "@/lib/vadMeter";
+import {
   CALIBRATION_STORAGE_KEY,
   type CalibrationData,
 } from "@/types/game";
@@ -128,18 +134,11 @@ export default function CalibratePage() {
 
       if (elapsed >= STEP_DURATION_MS) {
         clearStepTimer();
-        const samples = vocalSamplesRef.current;
-        const sorted = [...samples].sort((a, b) => a - b);
-        const p75Vocal =
-          sorted.length > 0 ? sorted[Math.floor(sorted.length * 0.75)] : 0;
-
         const noiseFloor = vad.noiseFloor;
-        let finalThreshold = vad.threshold;
-        if (p75Vocal > noiseFloor * 1.4 && p75Vocal < finalThreshold) {
-          finalThreshold = Math.max(noiseFloor * 1.8, (noiseFloor + p75Vocal) * 0.52);
-        }
+        const { threshold: finalThreshold, sustainedVocal } =
+          computeCalibratedThreshold(noiseFloor, vocalSamplesRef.current);
 
-        if (p75Vocal <= noiseFloor * 1.15) {
+        if (sustainedVocal <= noiseFloor * 1.15) {
           setVocalWarning(
             "Suara terdengar masih terlalu pelan atau menyatu dengan suara ruangan. Disarankan tekan Ulangi agar langkah lari lebih responsif.",
           );
@@ -147,8 +146,8 @@ export default function CalibratePage() {
 
         const result: CalibrationData = {
           noiseFloor: Number(noiseFloor.toFixed(5)),
-          threshold: Number(finalThreshold.toFixed(5)),
-          baselineLoudness: Number(Math.max(p75Vocal, finalThreshold).toFixed(5)),
+          threshold: finalThreshold,
+          baselineLoudness: Number(Math.max(sustainedVocal, finalThreshold).toFixed(5)),
           sampleRate,
           calibratedAt: new Date().toISOString(),
         };
@@ -159,6 +158,7 @@ export default function CalibratePage() {
           // Abaikan jika sessionStorage penuh
         }
 
+        setMeasuredThreshold(finalThreshold);
         setCalibrationResult(result);
         setPhase("complete");
         phaseRef.current = "complete";
@@ -194,7 +194,7 @@ export default function CalibratePage() {
         clearStepTimer();
         const cal = vad.finishCalibration();
         if (typeof cal.threshold === "number") {
-          setMeasuredThreshold(cal.threshold);
+          setMeasuredThreshold(clampVadThreshold(cal.threshold));
         }
         setPhase("step2_ready");
         phaseRef.current = "step2_ready";
@@ -226,14 +226,12 @@ export default function CalibratePage() {
     router.push("/play");
   };
 
-  const meterPercent = Math.min(100, Math.round(Math.sqrt(liveRms) * 240));
-  const thresholdPercent = Math.min(
-    95,
-    Math.round(Math.sqrt(measuredThreshold) * 240),
-  );
+  const safeMeasuredThreshold = clampVadThreshold(measuredThreshold);
+  const meterPercent = rmsToMeterPercent(liveRms);
+  const thresholdPercent = rmsToMeterPercent(safeMeasuredThreshold);
   const isOverThreshold =
     (phase === "step2_vocal" || phase === "complete") &&
-    meterPercent >= thresholdPercent;
+    rmsToNormalized(liveRms) >= rmsToNormalized(safeMeasuredThreshold);
 
   const waveScale = 1 + (meterPercent / 100) * 0.65;
   const outerWaveScale = 1 + (meterPercent / 100) * 1.1;
@@ -420,7 +418,7 @@ export default function CalibratePage() {
               <div className="flex items-center justify-between">
                 <span>RMS: {liveRms.toFixed(4)}</span>
                 <span>ZCR: {liveZcr.toFixed(2)}</span>
-                <span>Threshold: {measuredThreshold.toFixed(4)}</span>
+                <span>Threshold: {safeMeasuredThreshold.toFixed(4)}</span>
               </div>
               {calibrationResult && (
                 <div className="grid grid-cols-3 gap-2 text-center pt-1">
